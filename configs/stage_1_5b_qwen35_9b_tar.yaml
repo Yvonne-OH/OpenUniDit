@@ -284,14 +284,10 @@ training:
   gradient_accumulation_steps: 2
   checkpointing_steps: 2000
   state_checkpoints_keep: 1
-  # 已有本分支快照 (checkpoints/weights/step-00005000.safetensors), resume_mode: auto 直接复用,
-  # 不再兜底加载 4B dense 权重。若以后要开新分支继承 4B 权重, 取消注释以下两行:
-  # init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_4b_tar/checkpoints/weights/step-00010000.safetensors
-  # init_from_strict: false
+  # 首次仅继承模型权重：step/数据/优化器/LR 从 0 开始；后续自动恢复本 output。
+  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar/checkpoints/weights/step-00092000.safetensors
+  init_from_strict: true
   resume_mode: auto
-  # auto（默认）：恢复游标；0：新 output 首次从头取数，本 output 的断点仍优先恢复。
-  data_cursor_start: 0
-  initial_resume_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar/checkpoints/weights/step-00092000.safetensors
   resume_optimizer: false
   resume_lr_scheduler: true
 
@@ -302,7 +298,7 @@ logging:
   swanlab:
     new_run_on_restart: false  # 复用 output_dir/swanlab/run.json 里的 run id (lucas-oh/giga-exp-image/940f441222bd4196955f)
     enabled: true
-    api_key: Dit2ngq8iuiGfUkI88e5b
+    api_key: null  # 由启动环境提供 SWANLAB_API_KEY
     project: giga-exp-image
     name: giga_exp_image_stage_1_5b_qwen35_9b_tar_giga_dataset_20261201
   wandb:
