@@ -76,20 +76,26 @@ if init:
         print(f"Warm start {init.name}: inherit {len(expected)-len(different)} tensors; "
               f"reinitialize {list(different)}", file=sys.stderr)
 
-cache = Path(cfg["dataset"]["index_cache_dir"]).resolve(strict=True)
-assert all(any(cache.glob(f"signature_{kind}_*.json")) for kind in ("tar", "t2i")), cache
 out = Path(cfg["output_dir"])
 assert out.is_absolute()
-out.mkdir(parents=True, exist_ok=True)
-# 缓存应已完整复制到 output_dir/dataset_index_cache (训练进程按此路径读取)。
 local_cache = out / "dataset_index_cache"
-if not local_cache.is_dir():
-    raise RuntimeError(f"Missing copied index cache at {local_cache}")
+if cfg["dataset"].get("freeze_index_signature", False):
+    # Frozen mode must continue to reject absent or incomplete copied caches.
+    cache = Path(cfg["dataset"]["index_cache_dir"]).resolve(strict=True)
+    assert all(any(cache.glob(f"signature_{kind}_*.json")) for kind in ("tar", "t2i")), cache
+    if not local_cache.is_dir():
+        raise RuntimeError(f"Missing copied index cache at {local_cache}")
+else:
+    # A new data branch builds its own mmap index; never copy or link the old
+    # output's cache just to satisfy preflight.
+    local_cache.mkdir(parents=True, exist_ok=True)
+    print(f"Mutable dataset index: load/build in {local_cache}", file=sys.stderr)
+out.mkdir(parents=True, exist_ok=True)
 print(out)
 PY
 )
 if [[ "${GIGA_CHECK_ONLY:-0}" == 1 ]]; then
-  echo "9B encoder, dense initialization and copied index cache found: $output"
+  echo "9B encoder, checkpoint and index cache configuration validated: $output"
   exit 0
 fi
 

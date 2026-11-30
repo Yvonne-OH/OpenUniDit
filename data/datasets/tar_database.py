@@ -40,7 +40,13 @@ class TarParquetDataset(LmdbParquetDataset):
                  preprocess_style: str = "cover",
                  t2i_edit_database_path: str | None = None, t2i_edit_sources_t2i_mode: list[str] | None = None,
                  freeze_index_signature: bool = False,
+                 giga_dataset: dict | None = None,
                  **kwargs):
+        from data.datasets.giga_dataset import normalize_giga_config
+        self.giga_dataset = normalize_giga_config(giga_dataset)
+        self._giga_manifest = None
+        if self.giga_dataset and not image_training_enabled:
+            raise ValueError("giga_dataset 需要 image_training_enabled=true")
         if edit_training_enabled or edit_database_path:
             raise NotImplementedError("TarParquetDataset 暂不支持 edit 对训练 (edit 库仍走 lmdb_parquet 后端)")
         if type(freeze_index_signature) is not bool:
@@ -62,6 +68,7 @@ class TarParquetDataset(LmdbParquetDataset):
             lmdb_root=str(database_path), image_root=None, transform=transform,
             max_upscale_ratio=max_upscale_ratio, max_samples=max_samples,
             max_retries=max_retries, seed=seed, sources=sources,
+            image_training_enabled=image_training_enabled,
             edit_training_enabled=False, edit_ratio=0.0,
             index_cache_dir=index_cache_dir, refresh_index_cache=refresh_index_cache,
             bucket_sampling_weights=bucket_sampling_weights,
@@ -118,9 +125,60 @@ class TarParquetDataset(LmdbParquetDataset):
 
     # ─── 分片签名: (parquet 分片数, tar 分片数), 数据入库中途指纹变化自动触发索引重建 ───
 
+    def _giga_shard_signature(self):
+        config = getattr(self, "giga_dataset", None)
+        if not config:
+            return {}
+        root = Path(config["database_path"])
+        if self.freeze_index_signature:
+            return self._load_frozen_signature("giga", root, config["sources"])
+        if not hasattr(self, "_giga_signature"):
+            from data.datasets.giga_dataset import discover_giga_shards, SNAPSHOT_SEQUENCE
+            import hashlib
+            import torch.distributed as dist
+            distributed = dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+            rank = dist.get_rank() if distributed else 0
+            store = None
+            if distributed:
+                from torch.distributed.distributed_c10d import _get_default_store
+                store = _get_default_store()
+                key = "yisu/giga-index-snapshot/" + hashlib.sha256(
+                    json.dumps(config, sort_keys=True).encode()).hexdigest()
+                key += f"/{next(SNAPSHOT_SEQUENCE)}"
+            if rank == 0:
+                try:
+                    self._giga_manifest, self._giga_signature, self._giga_pending = discover_giga_shards(config)
+                    self.index_cache_dir.mkdir(parents=True, exist_ok=True)
+                    self._write_signature_snapshot("giga", root, self._giga_signature)
+                except Exception as exc:
+                    if store is not None:
+                        store.set(key, json.dumps({"error": str(exc)}))
+                    raise
+                if store is not None:
+                    store.set(key, json.dumps({"signature": self._giga_signature,
+                                               "pending": self._giga_pending}))
+            else:
+                # Transfers can finish during startup: use rank0's exact snapshot
+                # to avoid different fingerprints / infinite index-cache waits.
+                payload = json.loads(store.get(key))
+                if "error" in payload:
+                    raise RuntimeError(f"rank0 giga_dataset 扫描失败: {payload['error']}")
+                self._giga_signature, self._giga_pending = payload["signature"], payload["pending"]
+        return self._giga_signature
+
+    def _index_fingerprint(self, image_enabled, edit_enabled, max_samples,
+                           max_edit_samples, edit_database_path):
+        base = super()._index_fingerprint(image_enabled, edit_enabled, max_samples,
+                                          max_edit_samples, edit_database_path)
+        if not getattr(self, "giga_dataset", None):
+            return base  # Preserve all existing runs' cache keys.
+        import hashlib
+        spec = {"base": base, "giga_dataset": self.giga_dataset, "giga_reader_version": 2}
+        return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+
     def _shard_signature(self, edit_database_path: str | None = None,
                          t2i_database_path: str | None = None) -> dict[str, list[int]]:
-        signature: dict[str, list[int]] = {}
+        signature: dict[str, list[int]] = dict(self._giga_shard_signature())
         if self.freeze_index_signature:
             signature.update(self._load_frozen_signature("tar", self.tar_root, self.sources))
             if t2i_database_path:
@@ -154,6 +212,18 @@ class TarParquetDataset(LmdbParquetDataset):
     # ─── 元数据扫描: 只读检索列 (列裁剪), blob 定位信息来自 images 列 ───
 
     def _read_parquet(self, path, sources, is_edit, lmdb_root, limit=None, t2i: bool = False):
+        rows = self._read_standard_parquet(path, sources, is_edit, lmdb_root, limit, t2i)
+        if not t2i and not is_edit and getattr(self, "giga_dataset", None):
+            from data.datasets.giga_dataset import read_giga_records
+            self._giga_shard_signature()
+            rows.extend(read_giga_records(self._giga_manifest, self._giga_pending, self.read_stats))
+            giga_root = Path(self.giga_dataset["database_path"])
+            if giga_root.parent == Path(path):
+                self.read_stats["image_excluded"] = [
+                    name for name in self.read_stats.get("image_excluded", []) if name != giga_root.name]
+        return rows
+
+    def _read_standard_parquet(self, path, sources, is_edit, lmdb_root, limit=None, t2i: bool = False):
         if self.freeze_index_signature:
             raise RuntimeError("冻结索引模式禁止扫描 parquet 数据源")
         if is_edit:

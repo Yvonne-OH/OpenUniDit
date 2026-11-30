@@ -1,6 +1,6 @@
 # Stage 1 · Qwen3.5-9B 冻结文本编码器 + dense DiT
 stage: stage_1
-output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar
+output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_giga_dataset_20261201
 seed: 42
 
 distributed:
@@ -148,6 +148,25 @@ dataset:
     - GPT-OmniEdit  # 2026-11-28 传输完成 (tar/idx/meta/parquet_t2i 各 4197)
     - CrispEdit  # 2026-11-27 传输完成 (tar/idx/meta/parquet_t2i 各 4535)
     - SEED-Data-Edit  # 2026-11-28 传输完成 (tar/idx/meta/parquet_t2i 各 1762)
+
+  # 明确到 part；训练只读取各 part/parquet_train/ 中离线统一后的长短 caption。
+  # 增量迁移后先运行 tools/prepare_giga_dataset.py，再重启训练刷新索引。
+  giga_dataset:
+    database_path: /home/jovyan/pfs/data/public/image_data/giga_pipeline
+    caption_mode: long_and_short
+    sources:
+      - cap9b_20261121_production_v1/part-00000
+      - cap9b_20261121_production_v1/part-00004
+      - cap9b_20261121_production_v1/part-00005
+      - cap9b_20261121_production_v1/part-00006
+      - cap9b_20261121_production_v1/part-00007
+      - cap9b_20261121_production_v1/part-00008
+      - delta_frames/part-00000
+      - seedance_reference_images/part-00001
+      - spider/part-00000
+      - vendor_tuoshu/part-00000
+      # - seedance_reference_images/part-00000  # 尚无 TAR，预处理完成后再启用
+
   contract: "[B,C,T,H,W]"
   num_frames: 1
   preprocess_style: cover
@@ -165,7 +184,7 @@ dataset:
   tar_locality:
     enabled: true
     block_samples: 128
-  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar/dataset_index_cache
+  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_giga_dataset_20261201/dataset_index_cache
   buckets:
     - 256_square
     - 256x192
@@ -270,6 +289,7 @@ training:
   # init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_4b_tar/checkpoints/weights/step-00010000.safetensors
   # init_from_strict: false
   resume_mode: auto
+  initial_resume_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar/checkpoints/weights/step-00092000.safetensors
   resume_optimizer: false
   resume_lr_scheduler: true
 
@@ -282,8 +302,8 @@ logging:
     enabled: true
     api_key: Dit2ngq8iuiGfUkI88e5b
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_giga_dataset_20261201
   wandb:
     enabled: false
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_giga_dataset_20261201

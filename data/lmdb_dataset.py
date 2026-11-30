@@ -24,6 +24,8 @@ else:
 class GigaLMDBDataset(LmdbParquetDataset):
     def __init__(self, cfg, seed=42, index_cache_dir=None):
         dataset_type = str(cfg.get("dataset_type", "lmdb_parquet"))
+        if cfg.get("giga_dataset") is not None and dataset_type != "tar_parquet":
+            raise ValueError("giga_dataset 仅支持 tar_parquet 后端")
         freeze_index_signature = cfg.get("freeze_index_signature", False)
         if type(freeze_index_signature) is not bool:
             raise ValueError("dataset.freeze_index_signature 必须为 bool")
@@ -53,6 +55,7 @@ class GigaLMDBDataset(LmdbParquetDataset):
                 max_edit_samples=cfg.get("max_edit_samples"),
                 refresh_index_cache=cfg.get("refresh_index_cache", False),
                 freeze_index_signature=freeze_index_signature,
+                giga_dataset=cfg.get("giga_dataset"),
                 index_cache_dir=index_cache_dir,
                 bucket_sampling_weights=cfg.get("bucket_sampling_weights"),
                 preprocess_style=cfg.get("preprocess_style", "cover"),
