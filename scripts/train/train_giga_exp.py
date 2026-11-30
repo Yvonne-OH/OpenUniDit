@@ -516,6 +516,7 @@ def load_training_checkpoint(engine, checkpoint_dir, tag):
     client_state = client_state or {}
     engine.giga_samples_seen = int(client_state.get("samples_seen", 0))
     engine.giga_data_cursor = client_state.get("data_cursor")
+    engine.giga_resume_from_output = True
     _warn_semantic_mismatch(engine.module, client_state.get("giga_semantic_metadata"), f"DeepSpeed {tag}")
     return load_path, client_state
 
@@ -881,6 +882,8 @@ def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=No
     step = int(step_match.group(1)) if step_match else int(metadata.get("step", 0))
     engine.giga_samples_seen = int(metadata.get("samples_seen", 0))
     engine.giga_data_cursor = metadata.get("data_cursor")
+    engine.giga_resume_from_output = (target.parent.resolve() ==
+                                      (Path(output_dir) / "checkpoints" / "weights").resolve())
     if step and "samples_seen" not in metadata and _dist_rank() == 0:
         logging.getLogger("giga_exp").warning("旧权重未保存 samples_seen; 样本计数从本次恢复起重新累计")
     semantic = metadata.get("giga_semantic_metadata")
@@ -1241,6 +1244,8 @@ def main():
     # 开启 TF32: Tensor Core matmul 加速 fp32 计算 (2026-11-25 实测 GPU 功率仅 50%)
     torch.set_float32_matmul_precision("high")
     cfg = yaml.safe_load((ROOT / args.config).read_text()) if not Path(args.config).is_absolute() else yaml.safe_load(Path(args.config).read_text())
+    from optimizations.data_cursor_start import parse_data_cursor_start
+    parse_data_cursor_start(cfg["training"].get("data_cursor_start", "auto"))
     swanlab_key = cfg.get("logging", {}).get("swanlab", {}).pop("api_key", None)
     if swanlab_key and cfg["logging"]["swanlab"].get("enabled"):
         os.environ["SWANLAB_API_KEY"] = str(swanlab_key)
@@ -1419,8 +1424,11 @@ def main():
     grad_accum = int(cfg["training"].get("gradient_accumulation_steps", 1))
     if grad_accum <= 0:
         raise ValueError("gradient_accumulation_steps 必须为正整数")
-    total_micro_steps = steps_per_epoch * max_epochs
-    max_steps = (total_micro_steps + grad_accum - 1) // grad_accum
+    from optimizations.data_cursor_start import configure_data_cursor_start, dataset_max_steps, stamp_data_origin
+    data_origin_step = configure_data_cursor_start(engine, cfg["training"], step)
+    max_steps = dataset_max_steps(steps_per_epoch, max_epochs, grad_accum, data_origin_step)
+    logger.info("Data cursor start=%s dataset_origin_step=%d global_step=%d remaining_updates=%d",
+                cfg["training"].get("data_cursor_start", "auto"), data_origin_step, step, max_steps - step)
     cfg["training"]["total_steps"] = max_steps
     if step > max_steps:
         raise ValueError(f"恢复 step={step} 超过 {max_epochs} epoch 的总步数 {max_steps}")
@@ -1438,7 +1446,7 @@ def main():
             if int(saved_order["block_samples"]) != int(locality_cfg.get("block_samples", 128)):
                 raise ValueError("Do not change TAR locality block_samples while resuming an existing order")
             batch_sampler.configure_tar_locality(saved_order, read_columns_fn=data.records.read_columns)
-    epoch, batch_offset = restore_data_cursor(engine, batch_sampler, step, grad_accum, logger)
+    epoch, batch_offset = restore_data_cursor(engine, batch_sampler, step - data_origin_step, grad_accum, logger)
     if locality_enabled and (saved_order is None or getattr(engine, "giga_ready_resume_state", None) is None):
         # Legacy requests already delivered out of order retain their identities.
         # The new permutation starts after the latest consumed request on any rank.
@@ -1892,6 +1900,8 @@ def main():
             else:
                 engine.giga_data_cursor = data_stream.state_dict(
                     pending_batch=int(pending_batch is not None) + len(unconsumed))
+            # Persist the dataset phase origin in both full-state and pure-weight metadata.
+            stamp_data_origin(engine)
             engine.save_checkpoint(str(checkpoint_dir), tag=f"step-{step}", client_state={
                 "step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,
                 "giga_semantic_metadata": _semantic_metadata(engine.module),

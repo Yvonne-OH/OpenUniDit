@@ -289,6 +289,8 @@ training:
   # init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_4b_tar/checkpoints/weights/step-00010000.safetensors
   # init_from_strict: false
   resume_mode: auto
+  # auto（默认）：恢复游标；0：新 output 首次从头取数，本 output 的断点仍优先恢复。
+  data_cursor_start: 0
   initial_resume_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar/checkpoints/weights/step-00092000.safetensors
   resume_optimizer: false
   resume_lr_scheduler: true
