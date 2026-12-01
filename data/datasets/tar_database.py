@@ -41,10 +41,22 @@ class TarParquetDataset(LmdbParquetDataset):
                  t2i_edit_database_path: str | None = None, t2i_edit_sources_t2i_mode: list[str] | None = None,
                  freeze_index_signature: bool = False,
                  giga_dataset: dict | None = None,
+                 synthetic_text_dataset: dict | None = None,
                  **kwargs):
         from data.datasets.giga_dataset import normalize_giga_config
         self.giga_dataset = normalize_giga_config(giga_dataset)
         self._giga_manifest = None
+        from data.datasets.synthetic_text_dataset import normalize_synthetic_text_config
+        self.synthetic_text_dataset = normalize_synthetic_text_config(synthetic_text_dataset)
+        self._synthetic_text_manifest = None
+        if self.synthetic_text_dataset:
+            if not image_training_enabled:
+                raise ValueError("synthetic_text_dataset 需要 image_training_enabled=true")
+            extra_root = Path(self.synthetic_text_dataset["database_path"]).resolve()
+            if not sources and extra_root == Path(database_path).resolve():
+                raise ValueError("使用 synthetic_text_dataset 时必须显式列出 image_sources")
+            if extra_root == Path(database_path).resolve() and set(sources or ()) & set(self.synthetic_text_dataset["sources"]):
+                raise ValueError("合成文字源不能同时出现在 image_sources 和 synthetic_text_dataset 中")
         if self.giga_dataset and not image_training_enabled:
             raise ValueError("giga_dataset 需要 image_training_enabled=true")
         if edit_training_enabled or edit_database_path:
@@ -166,19 +178,65 @@ class TarParquetDataset(LmdbParquetDataset):
                 self._giga_signature, self._giga_pending = payload["signature"], payload["pending"]
         return self._giga_signature
 
+    def _synthetic_text_shard_signature(self):
+        config = getattr(self, "synthetic_text_dataset", None)
+        if not config:
+            return {}
+        root = Path(config["database_path"])
+        if self.freeze_index_signature:
+            return self._load_frozen_signature("synthetic_text", root, config["sources"])
+        if not hasattr(self, "_synthetic_text_signature"):
+            from data.datasets.synthetic_text_dataset import discover_synthetic_text_shards, SNAPSHOT_SEQUENCE
+            import hashlib
+            import torch.distributed as dist
+            distributed = dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+            rank = dist.get_rank() if distributed else 0
+            store = None
+            if distributed:
+                from torch.distributed.distributed_c10d import _get_default_store
+                store = _get_default_store()
+                key = "yisu/synthetic-text-index-snapshot/" + hashlib.sha256(
+                    json.dumps(config, sort_keys=True).encode()).hexdigest()
+                key += f"/{next(SNAPSHOT_SEQUENCE)}"
+            if rank == 0:
+                try:
+                    self._synthetic_text_manifest, self._synthetic_text_signature, self._synthetic_text_pending = discover_synthetic_text_shards(config)
+                    self.index_cache_dir.mkdir(parents=True, exist_ok=True)
+                    self._write_signature_snapshot("synthetic_text", root, self._synthetic_text_signature)
+                except Exception as exc:
+                    if store is not None:
+                        store.set(key, json.dumps({"error": str(exc)}))
+                    raise
+                if store is not None:
+                    store.set(key, json.dumps({"signature": self._synthetic_text_signature,
+                                               "pending": self._synthetic_text_pending}))
+            else:
+                # Transfers can finish during startup: use rank0's exact snapshot
+                # to avoid different fingerprints / infinite index-cache waits.
+                payload = json.loads(store.get(key))
+                if "error" in payload:
+                    raise RuntimeError(f"rank0 synthetic_text_dataset 扫描失败: {payload['error']}")
+                self._synthetic_text_signature, self._synthetic_text_pending = payload["signature"], payload["pending"]
+        return self._synthetic_text_signature
+
     def _index_fingerprint(self, image_enabled, edit_enabled, max_samples,
                            max_edit_samples, edit_database_path):
         base = super()._index_fingerprint(image_enabled, edit_enabled, max_samples,
                                           max_edit_samples, edit_database_path)
-        if not getattr(self, "giga_dataset", None):
-            return base  # Preserve all existing runs' cache keys.
         import hashlib
-        spec = {"base": base, "giga_dataset": self.giga_dataset, "giga_reader_version": 2}
-        return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+        if getattr(self, "giga_dataset", None):
+            spec = {"base": base, "giga_dataset": self.giga_dataset, "giga_reader_version": 2}
+            base = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+        if getattr(self, "synthetic_text_dataset", None):
+            spec = {"base": base, "synthetic_text_dataset": self.synthetic_text_dataset,
+                    "synthetic_text_reader_version": 1}
+            base = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+        return base
 
     def _shard_signature(self, edit_database_path: str | None = None,
                          t2i_database_path: str | None = None) -> dict[str, list[int]]:
         signature: dict[str, list[int]] = dict(self._giga_shard_signature())
+        signature.update(self._synthetic_text_shard_signature())
         if self.freeze_index_signature:
             signature.update(self._load_frozen_signature("tar", self.tar_root, self.sources))
             if t2i_database_path:
@@ -221,6 +279,15 @@ class TarParquetDataset(LmdbParquetDataset):
             if giga_root.parent == Path(path):
                 self.read_stats["image_excluded"] = [
                     name for name in self.read_stats.get("image_excluded", []) if name != giga_root.name]
+        if not t2i and not is_edit and getattr(self, "synthetic_text_dataset", None):
+            from data.datasets.synthetic_text_dataset import read_synthetic_text_records
+            self._synthetic_text_shard_signature()
+            rows.extend(read_synthetic_text_records(self._synthetic_text_manifest,
+                                                    self._synthetic_text_pending, self.read_stats))
+            if Path(self.synthetic_text_dataset["database_path"]) == Path(path):
+                self.read_stats["image_excluded"] = [
+                    name for name in self.read_stats.get("image_excluded", [])
+                    if name not in self.synthetic_text_dataset["sources"]]
         return rows
 
     def _read_standard_parquet(self, path, sources, is_edit, lmdb_root, limit=None, t2i: bool = False):

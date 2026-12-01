@@ -120,8 +120,8 @@ dataset:
     - moss_synth_300k_48h
     # moss_synth_mn: 2026-11-27 新增, 133,635 张 (源 148k, Qwen3.5-9B 筛选保留 90.3%), 1024x1024, 40G, 已重新 caption
     - moss_synth_mn  # 2026-11-27
-    # BreakpointGrounding55M 美学分桶 (bpg55m, t2i 长描述), PFS 侧共 29,325,445 行:
-    # 2026-11-26: 前 9 parts (1800万行); 2026-11-27: 新增 7 parts 补齐两桶全部 16 parts
+    # BreakpointGrounding55M 美学分桶 (bpg55m, t2i 长描述):
+    # aes525_575 ×10 parts (2026-11-26 ~11-27), aes575 ×6 parts (2026-11-26 ~11-27)
     # 剩余 aes475_525/aeslt4.75 在 NFS 转换中, rsync 到 PFS 后才可加
     - aes525_575_part000  # 2026-11-26
     - aes525_575_part001  # 2026-11-26
@@ -139,6 +139,7 @@ dataset:
     - aes575_part003  # 2026-11-27
     - aes575_part004  # 2026-11-27
     - aes575_part005  # 2026-11-27
+    - WallpaperCrawl  # 2026-12-01
   t2i_edit_database_path: /home/jovyan/pfs/data/public/image_data
   t2i_edit_sources_t2i_mode:
     - HQ-Edit
@@ -149,30 +150,46 @@ dataset:
     - CrispEdit  # 2026-11-27 传输完成 (tar/idx/meta/parquet_t2i 各 4535)
     - SEED-Data-Edit  # 2026-11-28 传输完成 (tar/idx/meta/parquet_t2i 各 1762)
 
+  # 离线合成的多语言文本数据 (caption/caption_zh/caption_native)
+  synthetic_text_dataset:
+    database_path: /home/jovyan/pfs/data/public/image_data
+    caption_fields: [caption, caption_zh, caption_native]
+    deduplicate_captions: true
+    sources:
+      - synthetic_text_qwen35_9b_5m_20261127_curriculum_multilang_v3  # 2026-12-01
+
   # 明确到 part；训练只读取各 part/parquet_train/ 中离线统一后的长短 caption。
   # 增量迁移后先运行 tools/prepare_giga_dataset.py，再重启训练刷新索引。
   giga_dataset:
     database_path: /home/jovyan/pfs/data/public/image_data/giga_pipeline
     caption_mode: long_and_short
+    # 2026-12-01 新增: Taisu/part-00000, cap9b part-00001~00003,
+    # seedance_reference_images/part-00000, spider/part-00001, vendor_tuoshu/part-00001
     sources:
+      - Taisu/part-00000  # 2026-12-01
       - cap9b_20261121_production_v1/part-00000
+      - cap9b_20261121_production_v1/part-00001  # 2026-12-01
+      - cap9b_20261121_production_v1/part-00002  # 2026-12-01
+      - cap9b_20261121_production_v1/part-00003  # 2026-12-01
       - cap9b_20261121_production_v1/part-00004
       - cap9b_20261121_production_v1/part-00005
       - cap9b_20261121_production_v1/part-00006
       - cap9b_20261121_production_v1/part-00007
       - cap9b_20261121_production_v1/part-00008
       - delta_frames/part-00000
+      - seedance_reference_images/part-00000  # 2026-12-01
       - seedance_reference_images/part-00001
       - spider/part-00000
+      - spider/part-00001  # 2026-12-01
       - vendor_tuoshu/part-00000
-      # - seedance_reference_images/part-00000  # 尚无 TAR，预处理完成后再启用
+      - vendor_tuoshu/part-00001  # 2026-12-01
 
   contract: "[B,C,T,H,W]"
   num_frames: 1
   preprocess_style: cover
   resolution: 512
   long_edge: 512
-  max_upscale_ratio: 1.2
+  max_upscale_ratio: 1.05  # 放大不超过 5%
   max_retries: 16
   refresh_index_cache: false
   # 新增 GPT-HQEdit/pico-banana-400k 后首次运行放开冻结以重建签名/索引,
@@ -284,9 +301,7 @@ training:
   gradient_accumulation_steps: 2
   checkpointing_steps: 2000
   state_checkpoints_keep: 1
-  # 首次仅继承模型权重：step/数据/优化器/LR 从 0 开始；后续自动恢复本 output。
-  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar/checkpoints/weights/step-00092000.safetensors
-  init_from_strict: true
+  # 仅自动恢复当前 output 下的 checkpoint，不再加载外部初始化权重。
   resume_mode: auto
   resume_optimizer: false
   resume_lr_scheduler: true

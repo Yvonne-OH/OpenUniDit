@@ -26,6 +26,8 @@ class GigaLMDBDataset(LmdbParquetDataset):
         dataset_type = str(cfg.get("dataset_type", "lmdb_parquet"))
         if cfg.get("giga_dataset") is not None and dataset_type != "tar_parquet":
             raise ValueError("giga_dataset 仅支持 tar_parquet 后端")
+        if cfg.get("synthetic_text_dataset") is not None and dataset_type != "tar_parquet":
+            raise ValueError("synthetic_text_dataset 仅支持 tar_parquet 后端")
         freeze_index_signature = cfg.get("freeze_index_signature", False)
         if type(freeze_index_signature) is not bool:
             raise ValueError("dataset.freeze_index_signature 必须为 bool")
@@ -56,6 +58,7 @@ class GigaLMDBDataset(LmdbParquetDataset):
                 refresh_index_cache=cfg.get("refresh_index_cache", False),
                 freeze_index_signature=freeze_index_signature,
                 giga_dataset=cfg.get("giga_dataset"),
+                synthetic_text_dataset=cfg.get("synthetic_text_dataset"),
                 index_cache_dir=index_cache_dir,
                 bucket_sampling_weights=cfg.get("bucket_sampling_weights"),
                 preprocess_style=cfg.get("preprocess_style", "cover"),
