@@ -40,7 +40,8 @@ class BosConfig:
 
     def check_peer(self, address):
         ip = ipaddress.ip_address(address)
-        valid = ip.is_global if self.route == 'public' else ip.is_private and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)
+        private = ip.is_private or (ip.version == 4 and ip in ipaddress.ip_network('100.64.0.0/10'))
+        valid = ip.is_global if self.route == 'public' else private and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)
         if not valid:
             raise ValueError('BOS peer rejected by route policy')
         if self.connect_ip and ip != ipaddress.ip_address(self.connect_ip):

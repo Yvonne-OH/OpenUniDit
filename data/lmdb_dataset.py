@@ -28,6 +28,11 @@ class GigaLMDBDataset(LmdbParquetDataset):
             raise ValueError("giga_dataset 仅支持 tar_parquet 后端")
         if cfg.get("synthetic_text_dataset") is not None and dataset_type != "tar_parquet":
             raise ValueError("synthetic_text_dataset 仅支持 tar_parquet 后端")
+        bos_cfg = cfg.get("bos_dataset") or {}
+        if type(bos_cfg.get("enabled", False)) is not bool:
+            raise ValueError("bos_dataset.enabled must be bool")
+        if bos_cfg.get("enabled", False) and dataset_type != "tar_parquet":
+            raise ValueError("BOS mixed reading requires tar_parquet")
         freeze_index_signature = cfg.get("freeze_index_signature", False)
         if type(freeze_index_signature) is not bool:
             raise ValueError("dataset.freeze_index_signature 必须为 bool")
@@ -41,9 +46,16 @@ class GigaLMDBDataset(LmdbParquetDataset):
                 os.environ["YISU_TAR_IO_CONCURRENCY"] = str(concurrency)
             from data.datasets.tar_database import TarParquetDataset
             # 纯 Python 子类, 实例布局兼容, 直接切换后端类 (保持 GigaLMDBDataset 调用点不变)
-            self.__class__ = TarParquetDataset
-            TarParquetDataset.__init__(
+            backend = TarParquetDataset
+            extra = {}
+            if bos_cfg.get("enabled", False):
+                from data.datasets.bos_dataset import BosMixedTarDataset
+                backend = BosMixedTarDataset
+                extra["bos_dataset"] = bos_cfg
+            self.__class__ = backend
+            backend.__init__(
                 self,
+                **extra,
                 database_path=cfg["database_path"],
                 buckets=cfg["buckets"],
                 sources=cfg.get("image_sources"),

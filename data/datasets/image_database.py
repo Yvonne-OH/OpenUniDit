@@ -593,9 +593,9 @@ class _ColumnarIndex:
     def _split_image_uri(image_path) -> tuple[str, str, str]:
         """lmdb://{dataset_dir}/{stem}/{sid}:{kind} / tar://{shard_dir}/{stem}/{off}:{size}
         → (dataset_dir, stem, scheme)。载入侧按列重组 image_path, 必须与构建时的 URI 逐字节一致。"""
-        if not isinstance(image_path, str) or not (image_path.startswith("lmdb://") or image_path.startswith("tar://")):
+        if not isinstance(image_path, str) or not (image_path.startswith("lmdb://") or image_path.startswith("tar://") or image_path.startswith("bostar://")):
             raise RuntimeError(f"列式索引要求 lmdb:// 或 tar:// 形式的 image_path, 收到: {image_path!r}")
-        scheme = "tar" if image_path.startswith("tar://") else "lmdb"
+        scheme = image_path.split("://", 1)[0]
         dataset_dir, stem, _ = image_path[len(scheme) + 3:].rsplit("/", 2)
         return dataset_dir, stem, scheme
 
@@ -786,8 +786,8 @@ class _ColumnarIndex:
             metadata = meta_bytes.decode("utf-8") if kind == 1 else json.loads(meta_bytes)
         # uri 重组必须与构建期逐字节一致: lmdb 行 = lmdb://{dir}/{stem}/{sid}:{uri_kind};
         # tar 行 = tar://{shard_dir}/{stem}/{off}:{size} (off/size 由 parquet images 列直供)
-        if source_id < len(self.uri_schemes) and self.uri_schemes[source_id] == "tar":
-            image_path = f"tar://{dataset_dir}/{stem}/{int(self.blob_off[i])}:{int(self.blob_size[i])}"
+        if source_id < len(self.uri_schemes) and self.uri_schemes[source_id] in ("tar", "bostar"):
+            image_path = f"{self.uri_schemes[source_id]}://{dataset_dir}/{stem}/{int(self.blob_off[i])}:{int(self.blob_size[i])}"
         else:
             # uri 后缀: edit 行 image=after/input=before; image 行默认 single,
             # kind=1 (t2i_caption 样本) 指向 before 原图

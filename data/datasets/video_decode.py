@@ -714,20 +714,35 @@ def _bound_image(image, target_width, target_height):
     return image
 
 
-def read_images(path, width, height, condition_path=None, style="cover", records=None):
+def read_images(path, width, height, condition_path=None, style="cover", records=None, bos=None):
     cache = {} if records is None else records
     result = []
     for source in (path, condition_path) if condition_path else (path,):
-        pixels = read_image(source, cache, target_width=width, target_height=height)
+        pixels = read_image(source, cache, target_width=width, target_height=height, **({"bos":bos} if bos is not None else {}))
         h, w = pixels.shape[:2]
         result.append(resize_frames([pixels], width, height, w, h, style=style))
     return np.stack(result)
 
 
-def read_image(path, records=None, target_width=None, target_height=None):
+def read_image(path, records=None, target_width=None, target_height=None, bos=None):
     import io
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = 150_000_000
+    if path.startswith('bostar://'):
+        if bos is None:
+            raise MediaExecutorBugError('BOS runtime specification missing')
+        # This module is also executed directly in a killable decoder process.
+        repository_root = str(Path(__file__).resolve().parents[2])
+        if repository_root not in sys.path:
+            sys.path.insert(0, repository_root)
+        from data.sdk.resilient import read_sample
+        blob = read_sample(bos, deadline=_REQUEST_DEADLINE)
+        with _stage_call('pil_open', Image.open, io.BytesIO(blob)) as image:
+            if image.width * image.height > 150_000_000:
+                raise ValueError('image exceeds pixel limit')
+            _stage_call('image_bound', _bound_image, image, target_width, target_height)
+            rgb = _stage_call('pil_decode_rgb', image.convert, 'RGB')
+            return _stage_call('image_array', np.asarray, rgb)
     if path.startswith('tar://'):
         # unified tar 分片数据集: tar://{shard_dir}/{stem}/{off}:{size}
         # off/size 由 parquet images 列直供 (与 .idx 一致), seek+read 切出 blob,
@@ -1241,6 +1256,8 @@ def decode_isolated(request, timeout, context):
         # 通道级故障冷却 cooldown=600s 内直接走一次性路径, 不再每个候选白烧 cap;
         # 一次性路径扣除常驻已耗时间, 并给出权威的 categorized error, 保持候选重试语义。
         cap = float(os.environ.get('YISU_IMAGE_PERSISTENT_CAP_SECONDS', '8'))
+        if request.get('bos') is not None:
+            cap = timeout  # BOS has bounded retries; retain the full isolated deadline.
         cooldown = float(os.environ.get('YISU_IMAGE_PERSISTENT_COOLDOWN_SECONDS', '600'))
         if not math.isfinite(cap) or cap <= 0 or not math.isfinite(cooldown) or cooldown < 0:
             raise ValueError('persistent decoder cap must be positive and cooldown nonnegative')
@@ -1266,6 +1283,10 @@ def decode_isolated(request, timeout, context):
             _PERSISTENT_DISABLED_UNTIL = 0.0  # 成功 → 立即恢复常驻通道 (存储自愈场景)
             return pixels
         except Exception as exc:
+            if request.get('bos') is not None:
+                # BOS owns its retry budget. Do not replay permanent failures or
+                # start another process after exhausting the hard deadline.
+                raise
             # 通道级故障 (select 硬顶超时/管道断裂/子进程退出) → 冷却降级:
             # 后续样本跳过常驻通道, 每候选直接用满 candidate timeout 做真实读取。
             # 子进程正常应答的样本级错误 (corrupt/capacity/invalid_input) 不禁用。

@@ -558,6 +558,8 @@ def sampler_signature(sampler):
             ("seed", "world_size", "batch_size", "bucket_batch_sizes", "weights", "randomize_order_on_start", "max_repeat_per_epoch")}
     spec["bucket_counts"] = {key: len(value) for key, value in getattr(sampler, "bucket_indices", {}).items()}
     spec["steps_per_epoch"] = steps
+    if getattr(sampler, "bos_index_fingerprint", None) is not None:
+        spec["bos_index_fingerprint"] = sampler.bos_index_fingerprint
     if getattr(sampler, "tar_locality_order", None) is not None:
         spec["tar_locality_order"] = sampler.tar_locality_order
     return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
@@ -565,6 +567,7 @@ def sampler_signature(sampler):
 
 def restore_data_cursor(engine, sampler, step, grad_accum, logger):
     cursor = getattr(engine, "giga_data_cursor", None)
+    bos_strict_resume = getattr(sampler, "bos_index_fingerprint", None) is not None and step > 0
     if isinstance(cursor, dict) and cursor.get("version") == 2:
         if getattr(engine, "giga_ready_pipeline_enabled", False):
             from optimizations.ready_data_stream import select_data_state
@@ -576,6 +579,8 @@ def restore_data_cursor(engine, sampler, step, grad_accum, logger):
                 logger.info("恢复本 rank 的 ready-first 数据游标: epoch=%d frontier=%d",
                             selected["epoch"], selected["batch_offset"])
                 return int(selected["epoch"]), int(selected["batch_offset"])
+        if bos_strict_resume:
+            raise ValueError("BOS mixed dataset has no compatible saved cursor; start a new data run from weights")
         logger.warning("ready-first 游标与当前 pipeline/卡数/采样配置不兼容；按 step 估算位置")
         return divmod(step * grad_accum, len(sampler))
     if cursor:
@@ -585,8 +590,12 @@ def restore_data_cursor(engine, sampler, step, grad_accum, logger):
         if cursor.get("sampler_signature") == sampler_signature(sampler):
             logger.info("恢复实际数据游标: epoch=%d batch=%d", epoch, offset)
             return epoch, offset
+        if bos_strict_resume:
+            raise ValueError("BOS mixed dataset has no compatible saved cursor; start a new data run from weights")
         logger.warning("采样配置/卡数/数据量已变化，旧数据游标不兼容；按 step 估算位置，不能保证精确续读")
     elif step:
+        if bos_strict_resume:
+            raise ValueError("BOS mixed dataset has no compatible saved cursor; start a new data run from weights")
         logger.warning("旧 checkpoint 没有实际数据游标；按 step 估算位置，历史跳样本无法重建")
     return divmod(step * grad_accum, len(sampler))
 
@@ -1415,6 +1424,8 @@ def main():
     # Locality policy is restored below before constructing worker iterators.
     _sort_keys = getattr(getattr(data, "records", None), "read_keys", None)
     batch_sampler = BucketBatchSampler(data.bucket_indices, cfg["training"]["batch_size_per_device"], weights=cfg["dataset"].get("bucket_sampling_weights"), bucket_batch_sizes=cfg["dataset"].get("bucket_batch_sizes"), seed=int(cfg.get("seed", 42)), rank=rank, world_size=dist.get_world_size(), randomize_order_on_start=True, drop_last=True, sort_keys_fn=_sort_keys)
+    if getattr(data, "bos_config", None) is not None:
+        batch_sampler.bos_index_fingerprint = data.index_fingerprint
     steps_per_epoch = len(batch_sampler)
     if steps_per_epoch <= 0:
         raise ValueError("数据集没有可训练的完整 batch")
