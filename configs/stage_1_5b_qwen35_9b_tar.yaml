@@ -187,6 +187,15 @@ dataset:
     backoff_max_seconds: 4
     retry_budget_seconds: 40
     sample_deadline_seconds: 45
+    # 2026-12-02: independent BOS downloads; original finite batch quotas/cursor.
+    # Enable together with bos_dataset.enabled; requires ready_data_pipeline=true.
+    async_prefetch:
+      enabled: false
+      lookahead_batches: 128
+      ready_queue_batches: 4
+      max_pfs_streak: 8
+      max_download_rounds: 3
+      retry_cooldown_seconds: 2
 
   giga_dataset:
     database_path: /home/jovyan/pfs/data/public/image_data/giga_pipeline

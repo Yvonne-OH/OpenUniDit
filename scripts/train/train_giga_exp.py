@@ -196,6 +196,14 @@ def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=N
 
 
 def make_training_data_stream(data, sampler, training_cfg, logger, epoch=0, batch_offset=0, resume_state=None):
+    bos_async = getattr(data, "bos_config", {}).get("async_prefetch", {}).get("enabled", False)
+    if bos_async:
+        if not training_cfg.get("ready_data_pipeline", False):
+            raise ValueError("BOS async_prefetch requires ready_data_pipeline=true")
+        from optimizations.bos_ready_stream import BosReadyDataStream
+        return BosReadyDataStream(data, sampler, training_cfg, logger, epoch=epoch,
+                                  batch_offset=batch_offset, resume_state=resume_state,
+                                  signature=sampler_signature(sampler))
     if training_cfg.get("ready_data_pipeline", False):
         from optimizations.ready_data_stream import ReadyDataStream
         return ReadyDataStream(data, sampler, training_cfg, logger, epoch=epoch,
@@ -1807,6 +1815,10 @@ def main():
             skipped_batches=skipped_this_update, data_requests=data_requests,
             data_wait_seconds=data_wait_seconds, data_wait_max_seconds=data_wait_max,
             data_read_seconds=data_read_seconds, data_read_max_seconds=data_read_max)
+        if rank == 0 and perf_payload and hasattr(data_stream, "metrics"):
+            bos_payload = data_stream.metrics()
+            perf_payload.update(bos_payload)
+            logger.info("bos_async step=%d metrics=%s", step, json.dumps(bos_payload, sort_keys=True))
         regional_ops = getattr(engine.module, "_regional_ops", None)
         if regional_ops is not None and perf_payload:
             regional_payload = regional_ops.metrics()

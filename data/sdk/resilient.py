@@ -21,6 +21,16 @@ _READERS = OrderedDict()
 
 
 def validate_runtime(cfg):
+    options = cfg.get('async_prefetch', {})
+    if not isinstance(options, dict) or type(options.get('enabled', False)) is not bool:
+        raise ValueError('BOS async_prefetch.enabled must be bool')
+    if options.get('enabled', False):
+        for key, default in [('lookahead_batches',128), ('ready_queue_batches',4),
+                             ('max_pfs_streak',8), ('max_download_rounds',3)]:
+            if type(options.get(key,default)) is not int or options.get(key,default) <= 0:
+                raise ValueError(f'Invalid BOS async_prefetch.{key}')
+        if float(options.get('retry_cooldown_seconds',2)) < 0:
+            raise ValueError('Invalid BOS retry_cooldown_seconds')
     BosConfig(**cfg.get('connection',{}))
     if not cfg.get('credentials_file'):
         raise ValueError('BOS credentials_file required when enabled')
@@ -155,13 +165,17 @@ def _publish(root,path,blob,cfg,deadline):
         finally:tmp.unlink(missing_ok=True)
 
 
+def block_key(spec):
+    identity=[spec['bucket'],spec['key'],spec['manifest_sha256'],spec['block_offset'],spec['block_size']]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 def read_sample(spec,deadline=float('inf')):
     cfg=spec['runtime'];root=_root(cfg)
     deadline=min(deadline,time.monotonic()+cfg.get('retry_budget_seconds',40))
     if spec['block_size']<=0 or spec['block_size']>64*2**20:
         raise ValueError('Invalid BOS block')
-    identity=[spec['bucket'],spec['key'],spec['manifest_sha256'],spec['block_offset'],spec['block_size']]
-    key=hashlib.sha256(json.dumps(identity).encode()).hexdigest();path=root/(key+'.block')
+    key=block_key(spec);path=root/(key+'.block')
     # Bounded striped locks avoid one lock inode per sample or shard.
     with _lease(root,f'block-{int(key[:8],16)%256}',1,deadline):
         try:
@@ -173,8 +187,11 @@ def read_sample(spec,deadline=float('inf')):
         except FileNotFoundError:pass
         except BosReadError:
             path.unlink(missing_ok=True);_event(root,'cache_hash_failed')
+        if cfg.get('cache_only', False):
+            raise BosReadError('ReadyCacheMissing')
         started=time.monotonic()
-        with _lease(root,'download',cfg.get('concurrency_per_node',8),deadline):
+        admission_root = _root(dict(cfg, cache_dir=cfg.get('admission_dir', str(root))))
+        with _lease(admission_root,'download',cfg.get('concurrency_per_node',8),deadline):
             reader=_reader(cfg)
             try:
                 blob=retry_read(lambda:reader.read_range(spec['bucket'],spec['key'],spec['block_offset'],spec['block_size']),

@@ -107,8 +107,20 @@ class BosMixedTarDataset(TarParquetDataset):
                     stat['shards']+=1;counted_shards.add(shard)
         return rows
 
+    def bos_prefetch_specs(self, indices):
+        specs = []
+        for index in indices:
+            idx = index[0] if isinstance(index, tuple) else index
+            row = self.records[int(idx)]
+            if row['image_path'].startswith('bostar://'):
+                specs.append(dict(row['metadata']['bos']))
+        return specs
+
     def __getitem__(self, index):
         idx, target = index if isinstance(index,tuple) else (index,None)
+        if self.bos_config.get('cache_only', False):
+            # Async mode keeps a fixed request quota: no fallback substitution.
+            return self._load_item(int(idx), bucket_override=target)
         record=dict(self.records[int(idx)])
         if not record['image_path'].startswith('bostar://'):
             return super().__getitem__(index)
