@@ -734,6 +734,10 @@ class _ColumnarIndex:
     @classmethod
     def load(cls, index_dir: Path, meta: dict) -> "_ColumnarIndex":
         """mmap 只读加载: 全部数组保持文件映射, 不做任何整份读取/复制。"""
+        if meta.get("storage") == "partitioned-v1":
+            from data.datasets.partitioned_index import CompositeIndex
+            return CompositeIndex(index_dir, meta)
+
         def mmap_npy(name, dtype):
             arr = np.load(index_dir / name, mmap_mode="r")
             if arr.dtype != dtype:

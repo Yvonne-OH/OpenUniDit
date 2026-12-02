@@ -120,6 +120,8 @@ class BosMixedTarDataset(TarParquetDataset):
 
     def _index_fingerprint(self, *args, **kwargs):
         base=super()._index_fingerprint(*args, **kwargs)
+        if getattr(self, '_pfs_only', False):
+            return base
         spec={'base':base,'bos_version':1,'sources':[(n,d) for n,d,_ in self.bos_sources],
               'caption_mode':self.bos_config.get('caption_mode','long'),
               'block_samples':self.bos_config.get('block_samples',128),'block_bytes':self.bos_config.get('block_bytes',16*2**20)}
@@ -127,18 +129,25 @@ class BosMixedTarDataset(TarParquetDataset):
 
     def _read_parquet(self, path, sources, is_edit, lmdb_root, limit=None, t2i=False):
         rows=super()._read_parquet(path,sources,is_edit,lmdb_root,limit,t2i)
-        if not is_edit and not t2i:
-            extra=build_rows(self.bos_sources,self.bos_config.get('block_samples',128),self.bos_config.get('block_bytes',16*2**20))
-            rows.extend(extra)
-            # Keep ordinary source-statistics fields consistent with the base reader.
-            counted_shards=set()
-            for row in extra:
-                stat=self.read_stats.setdefault('image',{}).setdefault(row['source'],{'total':0,'shards':0})
-                stat['total']=stat.get('total',0)+1
-                shard=(row['source'],row['metadata']['bos']['key'])
-                if shard not in counted_shards:
-                    stat['shards']+=1;counted_shards.add(shard)
+        if not is_edit and not t2i and not getattr(self, '_pfs_only', False):
+            return _CombinedRows(rows, _BosRows(self))
         return rows
+
+    def _load_or_read_records(self, image_enabled, edit_enabled, max_samples,
+                              max_edit_samples, edit_database_path):
+        # The legacy layout inserts BOS before the appended t2i rows. Keep that
+        # path until the t2i boundary is persisted separately in PFS cache metadata.
+        if self.t2i_edit_database_path and self.t2i_edit_sources_t2i_mode:
+            print('BOS_INDEX: t2i append enabled; using legacy ordered streaming path', flush=True)
+            return super()._load_or_read_records(image_enabled, edit_enabled,
+                max_samples, max_edit_samples, edit_database_path)
+        from data.datasets.partitioned_index import load_partitioned_dataset
+        return load_partitioned_dataset(self, (image_enabled, edit_enabled,
+            max_samples, max_edit_samples, edit_database_path))
+
+    def _write_index_cache(self, fingerprint, records, edits):
+        from data.datasets.stream_index import write_stream_index
+        return write_stream_index(self, fingerprint, records, edits)
 
     def bos_prefetch_specs(self, indices):
         specs = []
@@ -185,3 +194,38 @@ class BosMixedTarDataset(TarParquetDataset):
         record['pixel_values']=pixels[0].astype(np.float32)/127.5-1
         record['bucket']=bucket
         return record
+
+
+class _CombinedRows:
+    def __init__(self,*parts):self.parts=parts
+    def __len__(self):return sum(len(p) for p in self.parts)
+    def __iter__(self):
+        for p in self.parts:yield from p
+    def __add__(self,other):return _CombinedRows(self,other)
+
+
+class _BosRows:
+    def __init__(self,owner):
+        self.owner=owner;self.total=0;seen=set();self.shards=0
+        for name,digest,m in owner.bos_sources:
+            factor=2 if m.get('_caption_mode')=='long_and_short' else 1
+            for shard in m['shards']:
+                key=(shard['bucket'],shard['key'])
+                if key in seen:raise ValueError('Duplicate BOS TAR across source manifests')
+                seen.add(key);self.shards+=1
+                self.total+=factor*(shard['images'] if 'rows_parquet' in shard else len(shard['rows']))
+    def __len__(self):return self.total
+    def __iter__(self):
+        done=count=0;start=last=time.monotonic()
+        print(f'BOS_INDEX_READ start shards={self.shards:,} caption_samples={self.total:,}; bounded shard expansion',flush=True)
+        for name,digest,m in self.owner.bos_sources:
+            for shard in m['shards']:
+                rows=build_rows([(name,digest,dict(m,shards=[shard]))],self.owner.bos_config.get('block_samples',128),self.owner.bos_config.get('block_bytes',16*2**20))
+                for row in rows:
+                    stat=self.owner.read_stats.setdefault('image',{}).setdefault(row['source'],{'total':0,'shards':0})
+                    stat['total']+=1
+                    yield row
+                if rows:stat['shards']+=1
+                done+=1;count+=len(rows);now=time.monotonic()
+                if now-last>=10 or done==self.shards:
+                    print(f'BOS_INDEX_READ shards={done:,}/{self.shards:,} samples={count:,}/{self.total:,} elapsed_s={now-start:.0f} source={name}',flush=True);last=now
