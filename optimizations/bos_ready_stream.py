@@ -68,6 +68,10 @@ def _identity(value):
     return value
 
 
+class BosNotReady(TimeoutError):
+    """A bounded background-only poll has no decoded batch yet."""
+
+
 class _ReleasedIterator:
     """Poll fatal status while preserving DataLoader's raw-worker close API."""
     def __init__(self, owner, raw):
@@ -87,6 +91,8 @@ class _ReleasedIterator:
             except RuntimeError as exc:
                 if 'DataLoader timed out' not in str(exc):
                     raise
+                if getattr(self.owner, '_background_poll', False):
+                    raise BosNotReady('Optional BOS not ready') from None
                 if time.monotonic()-start > self.owner.training_cfg.get('dataloader_timeout_seconds',180):
                     # Fail closed instead of losing an unknown request.
                     raise PrefetchFailure('BOS/PFS ready queue deadline; resume from checkpoint') from None
@@ -101,7 +107,8 @@ class _ReleasedIterator:
 
 
 class BosReadyDataStream(ReadyDataStream):
-    def __init__(self, data, sampler, training_cfg, logger, **kwargs):
+    def __init__(self, data, sampler, training_cfg, logger, background_poll=False, **kwargs):
+        self._background_poll = bool(background_poll)
         self.options = dict(data.bos_config.get('async_prefetch',{}))
         validate_options(self.options)
         if int(training_cfg.get('num_workers',4)) < 1:

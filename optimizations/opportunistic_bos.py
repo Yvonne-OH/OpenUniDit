@@ -164,7 +164,7 @@ class OptionalBosStream(ReadyDataStream):
                 if bos_data.bos_config['concurrency_per_node']<=0:raise ValueError('Invalid optional BOS download concurrency')
                 bcfg=dict(training_cfg,num_workers=1,dataloader_prefetch_factor=1,prefetch_factor=1)
                 self._bos_stream=BosReadyDataStream(bos_data,sampler.bos,bcfg,logger,
-                                                    resume_state=bstate,signature=signature,collate_fn=collate_fn)
+                                                    resume_state=bstate,signature=signature,collate_fn=collate_fn,background_poll=True)
                 self._bos_thread=threading.Thread(target=self._produce_bos,name='optional-bos-decode',daemon=True)
                 self._bos_thread.start()
             except Exception as exc:
@@ -172,15 +172,22 @@ class OptionalBosStream(ReadyDataStream):
                 logger.warning('Optional BOS unavailable at startup (%s); PFS continues',self._bos_error)
 
     def _produce_bos(self):
+        from optimizations.bos_ready_stream import BosNotReady
         try:
-            for _ in range(self._bos_remaining):
+            to_publish = self._bos_remaining
+            while to_publish:
                 if self._stop.is_set():break
-                batch=self._bos_stream.next_batch()
+                try:
+                    batch=self._bos_stream.next_batch()
+                except BosNotReady:
+                    self._stop.wait(.01)
+                    continue
                 epoch,offset=_request_tag(batch)
                 batch[REQUEST_KEY]=(epoch,offset+len(self.sampler.pfs))
                 while not self._stop.is_set():
                     try:self._bos_queue.put(batch,timeout=.1);break
                     except queue.Full:pass
+                to_publish -= 1
         except Exception as exc:
             if not self._stop.is_set():
                 self._bos_error=safe_bos_failure(exc)
