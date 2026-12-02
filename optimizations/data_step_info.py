@@ -30,6 +30,9 @@ def buffer_state(stream):
         'bos_ready_blocks': stats.get('ready_blocks'),
         'bos_reserved_mib': round(stats['reserved_bytes']/2**20, 2) if 'reserved_bytes' in stats else None,
         'bos_cache_capacity_mib': round(prefetch.limit/2**20, 2) if prefetch is not None else None,
+        'bos_download_scheduler': ('node' if getattr(prefetch, 'runtime', {}).get('node_download_service') else 'rank') if prefetch is not None else None,
+        'bos_admission_busy_total': download.get('admission_busy', 0),
+        'bos_release_busy_total': stats.get('release_busy', 0),
         'bos_download_active': bool(prefetch.active is not None) if prefetch is not None else None,
         'bos_retry_rounds_total': download.get('retry_rounds', 0),
         'bos_completed_block_bytes_total': download.get('completed_block_bytes', 0) if prefetch is not None else None,
@@ -64,7 +67,11 @@ class DataStepInfo:
         counts = dict(pfs=0, bos=0, unknown=0)
         sizes = dict(pfs=0, bos=0)
         unknown_bytes = dict(pfs=0, bos=0)
+        padding_batches = 0
         for batch, _ in window:
+            if batch.get('_optional_bos_padding'):
+                padding_batches += 1
+                continue
             paths = batch.get('image_paths')
             if paths is None:
                 paths = [x.get('image_path') for x in batch.get('sample_metadata', ())]
@@ -85,6 +92,7 @@ class DataStepInfo:
         completed = state.pop('bos_completed_block_bytes_total')
         result = dict(step=step, rank=self.rank, scope='rank_local', update_wall_s=round(elapsed, 4),
                       pfs_samples=counts['pfs'], bos_samples=counts['bos'], unknown_source_samples=counts['unknown'],
+                      bos_tail_padding_batches=padding_batches,
                       pfs_samples_s=round(counts['pfs']/elapsed, 2), bos_samples_s=round(counts['bos']/elapsed, 2),
                       pfs_logical_mib_s=round(sizes['pfs']/2**20/elapsed, 3) if not unknown_bytes['pfs'] else None,
                       bos_logical_mib_s=round(sizes['bos']/2**20/elapsed, 3) if not unknown_bytes['bos'] else None,

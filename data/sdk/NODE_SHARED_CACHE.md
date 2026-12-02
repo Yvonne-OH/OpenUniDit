@@ -1,31 +1,30 @@
-# Node-shared optional BOS cache
+# Node scheduler for optional BOS
 
-Enable `dataset.bos_dataset.async_prefetch.node_shared_cache: true` to use the
-node cache coordinator. The main BOS switch remains independently controlled.
-The current training configuration keeps BOS disabled pending a matched GPU A/B.
+With `dataset.bos_dataset.enabled: true` and async mode `pfs_backed`,
+`node_shared_cache` defaults to true. Keep `cache_dir` on a node-local
+filesystem. `cache_bytes` limits published payload bytes for the node and
+`download_concurrency_per_node` sizes the node's shared worker pool.
 
-Architecture:
+Rank dispatchers reserve whole batches and post block requests to private
+mailboxes. One scheduler per job on each node dispatches requests across ranks.
+Duplicate blocks share one download and one retained payload. Each rank holds a
+hard link while its own background decoder reads the block. The scheduler
+bounds concurrent downloads and stops when its clients exit. Cache reservation
+contention is retried in the dispatcher, and a fatal endpoint error retires
+only the affected rank's BOS producer.
 
-- Rank prefetch clients submit whole-batch block reservations to one node ledger.
-- `cache_bytes` is the node's shared payload capacity, not capacity per rank.
-- Duplicate block identities count once toward the ledger's capacity.
-- Per-block node locks coalesce downloads; the node admission semaphore limits
-  actual GET concurrency. There is no new daemon: existing background clients
-  execute the coordinated requests. Network workers still exist per rank.
-- Ready bytes reside once in `shared-v1`. Rank-owned hard links pin these blocks
-  through decode. Releasing one rank cannot invalidate another rank's reference.
-- Eviction removes only unreserved, unpinned shared blocks. Dead owners' pins
-  are reclaimable using their owner lock. A complete batch is reserved atomically,
-  preventing several ranks from holding incomplete batches that cannot finish.
-- Decode remains per-rank. Only decoded ready batches are exposed to training;
-  unavailable BOS leaves the PFS fallback and finite consumption ledger unchanged.
+A training rank takes a decoded BOS batch when it has one and its usage is
+within quota. Otherwise it uses the PFS loader immediately. There is no BOS
+readiness collective. Existing training collectives still synchronize failures
+and normalize by the actual global sample count.
 
-Requests require all ranks to have a ready batch before choosing the BOS lane.
-This design does not remove that distributed readiness requirement. Shared
-cache reduces duplicate transfers and capacity fragmentation; it does not prove
-that GPU throughput is unaffected. CPU/lock/IO contention still needs measurement.
+At the tail, a rank with no PFS or decoded BOS left executes a synthetic input
+with zero loss until the other ranks finish. Padding uses no dataset quota and
+is excluded from sample metrics and checkpoints. Training ends when there are
+no usable batches on any rank, subject to the planned step limit. The per-rank
+cursor records only delivered real requests; the request ordering is compatible
+with existing optional BOS checkpoints.
 
-Validation in isolated source snapshot: multi-process duplicate requests produced
-one read and shared hard links; node budget rejection was atomic; release retained
-other readers' bytes. Existing async/PFS tests and node-mode exact-resume tests
-passed. Full training enabled/disabled throughput comparison has not been run.
+`DATA_IO` reports `bos_download_scheduler`, local cache and decode watermarks,
+PFS/BOS consumption, cache contention, and `bos_tail_padding_batches`.
+A download marked active on a rank can be queued in the node scheduler.

@@ -1,11 +1,12 @@
 """Finite independent PFS/BOS quotas. BOS is admitted only after CPU decode.
 
-All ranks agree on the lane using a readiness bit, never waiting for BOS I/O.
-When PFS is exhausted and BOS is not already ready, the planned budget ends
-short. Checkpoints retain the unconsumed BOS requests rather than filling them
-with repeated PFS samples.
+Ranks choose locally from decoded BOS or their normal PFS stream. The trainer
+already synchronizes end-of-data before running backward. When only some
+ranks have a real batch left, the others participate with zero loss.
 """
+from bisect import bisect_right
 from collections import deque
+from itertools import accumulate
 import copy
 import queue
 import random
@@ -13,8 +14,6 @@ import threading
 import time
 
 import numpy as np
-import torch
-import torch.distributed as dist
 
 from data.samplers.bucket_sampler import BucketBatchSampler
 from optimizations.ready_data_stream import ReadyDataStream,ConsumptionCursor,REQUEST_KEY,_request_tag,TaggedDataError
@@ -65,16 +64,28 @@ class UniqueBosSampler(BucketBatchSampler):
                 for k,v in self.bucket_indices.items() if self._weight_value(k)>0}
     def __len__(self):return sum(self._counts().values())
     def __iter__(self):
-        seed=self.seed+self.epoch if self.randomize_order_on_start else self.seed
-        rng=random.Random(seed);pools={k:list(v) for k,v in self.bucket_indices.items()}
-        for pool in pools.values():rng.shuffle(pool)
+        seed = self.seed + self.epoch if self.randomize_order_on_start else self.seed
+        rng = random.Random(seed)
+        # Keep the original shuffle and request IDs while avoiding a Python
+        # object per BOS sample and per batch in every training rank.
+        pools = {key: np.array(values, dtype=np.int64, copy=True)
+                 for key, values in self.bucket_indices.items()}
+        for pool in pools.values():
+            rng.shuffle(pool)
         if self.tar_locality_order is not None:
-            self._activate_tar_locality(pools,{k:0 for k in pools},seed)
-        order=[(k,j) for k,n in self._counts().items() for j in range(n)];rng.shuffle(order)
-        for offset,(key,j) in enumerate(order):
-            if offset<self.start_batch:continue
-            size=self._batch_size_for_bucket(key);start=(j*self.world_size+self.rank)*size
-            yield self._sort_batch(pools[key][start:start+size])
+            self._activate_tar_locality(pools, dict.fromkeys(pools, 0), seed)
+        counts = self._counts()
+        keys = list(counts)
+        starts = [0, *accumulate(counts.values())]
+        order = np.arange(starts[-1], dtype=np.int64)
+        rng.shuffle(order)
+        for ordinal in order[self.start_batch:]:
+            bucket = bisect_right(starts, ordinal) - 1
+            key = keys[bucket]
+            j = int(ordinal) - starts[bucket]
+            size = self._batch_size_for_bucket(key)
+            start = (j * self.world_size + self.rank) * size
+            yield self._sort_batch(pools[key][start:start+size].tolist())
 
 
 class IndependentQuotaSampler:
@@ -192,6 +203,13 @@ class OptionalBosStream(ReadyDataStream):
             if not self._stop.is_set():
                 self._bos_error=safe_bos_failure(exc)
                 self.logger.warning('Optional BOS disabled after background failure (%s); PFS continues',self._bos_error)
+        finally:
+            # Cancel network work and release this rank's pins off the training
+            # path, including when another rank still uses the node scheduler.
+            try:
+                self._bos_stream.close()
+            except Exception as exc:
+                self.logger.warning('Optional BOS cleanup failed (%s)', safe_bos_failure(exc))
 
     def _consume(self,batch):
         epoch,offset=_request_tag(batch)
@@ -206,22 +224,22 @@ class OptionalBosStream(ReadyDataStream):
         if min(self._pfs_remaining,self._bos_remaining)<0:raise ValueError('Optional data quota exceeded')
         return batch
 
+    @staticmethod
+    def padding_batch():
+        # A small synthetic input keeps DP collectives aligned at the tail.
+        # It never enters the data cursor, metrics or loss normalization.
+        return {'pixel_values': np.zeros((1, 3, 1, 256, 256), dtype=np.float32),
+                'captions': [''], '_optional_bos_padding': True}
+
     def defer_batch(self,batch):
+        if batch.get('_optional_bos_padding'):
+            return
         epoch,offset=_request_tag(batch)
         cursor=self.cursor if epoch==self.cursor.epoch else self._future[epoch]
         cursor.unconsume(offset)
         if offset<len(self.sampler.pfs):self._pfs_remaining+=1
         else:self._bos_remaining+=1
         self._warm_buffer.appendleft(batch)
-
-    def _selection(self,ready,pfs_done):
-        flags=[int(ready),int(pfs_done)]
-        if dist.is_initialized():
-            device=torch.device('cuda',torch.cuda.current_device()) if dist.get_backend()=='nccl' else torch.device('cpu')
-            tensor=torch.tensor(flags,device=device,dtype=torch.int32)
-            dist.all_reduce(tensor,op=dist.ReduceOp.MIN)
-            flags=tensor.tolist()
-        return bool(flags[0]),bool(flags[1])
 
     def next_batch(self):
         if self._warm_buffer:return self._consume(self._warm_buffer.popleft())
@@ -236,16 +254,12 @@ class OptionalBosStream(ReadyDataStream):
         # PFS has priority until the planned BOS share earns a slot. Missed BOS
         # slots accumulate credit, but never make the PFS lane wait.
         eligible=self._pfs_remaining==0 or bos_consumed<target
-        bos_ready,pfs_done=self._selection(eligible and self._bos_pending is not None,self._pfs_remaining==0)
-        # Global lane agreement keeps PFS counts aligned even when one rank's
-        # BOS connection is dead. The readiness collective does no BOS work.
-        if bos_ready:
-            batch=self._bos_pending;self._bos_pending=None
+        if eligible and self._bos_pending is not None:
+            batch = self._bos_pending
+            self._bos_pending = None
             return self._consume(batch)
-        if pfs_done:
-            raise DataQuotaExhausted('PFS quota exhausted; remaining BOS not ready')
         if not self._pfs_remaining:
-            raise RuntimeError('PFS quotas differ across ranks; exact resume required')
+            raise DataQuotaExhausted('Local PFS quota exhausted; no decoded BOS batch ready')
         try:batch=self._pfs_stream.next_batch()
         except Exception as exc:
             raise TaggedDataError((self.cursor.epoch,0),{'category':'executor_bug',
@@ -259,7 +273,11 @@ class OptionalBosStream(ReadyDataStream):
         return dict(self._pfs_stream.wait_ready(min_batches,timeout_seconds),bos_waited=False)
 
     def state_dict(self,pending_batch=False,unconsumed_batches=()):
-        state=super().state_dict(pending_batch,unconsumed_batches)
+        if isinstance(pending_batch, dict) and pending_batch.get('_optional_bos_padding'):
+            pending_batch = None
+        batches = [batch for batch in unconsumed_batches
+                   if not isinstance(batch, dict) or not batch.get('_optional_bos_padding')]
+        state=super().state_dict(pending_batch,batches)
         state['optional_bos']={'policy':self.sampler.optional_bos_policy,'background_failure':self._bos_error,
                                'early_end':self.quota_exhausted}
         return state
@@ -285,6 +303,8 @@ class OptionalBosStream(ReadyDataStream):
     def close(self):
         if self._closed:return
         self._closed=True;self._stop.set()
-        if self._bos_stream is not None:self._bos_stream.close()
-        if self._bos_thread is not None:self._bos_thread.join(timeout=3)
+        if self._bos_thread is not None:
+            self._bos_thread.join(timeout=15)
+        elif self._bos_stream is not None:
+            self._bos_stream.close()
         if self._pfs_stream is not None:self._pfs_stream.close()

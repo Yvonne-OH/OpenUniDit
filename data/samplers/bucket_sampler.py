@@ -2,6 +2,7 @@
 import math
 import random
 import hashlib
+import numpy as np
 from collections.abc import Iterator
 from torch.utils.data import Sampler
 
@@ -95,7 +96,8 @@ class BucketBatchSampler(Sampler[list[int]]):
                 rank_batch_size=self._batch_size_for_bucket(key),
                 world_size=self.world_size,
                 block_samples=self.tar_locality_order["block_samples"],
-                seed=block_seed, read_columns_fn=self._tar_read_columns_fn)
+                seed=block_seed, read_columns_fn=self._tar_read_columns_fn,
+                as_array=isinstance(pool, np.ndarray))
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = max(0, int(epoch))

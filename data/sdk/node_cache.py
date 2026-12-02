@@ -21,7 +21,10 @@ class NodeCache:
                 try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 except BlockingIOError:
                     path=owner/'node-reservations.json'
-                    if path.exists():claims[str(owner)]=json.loads(path.read_text())
+                    try:
+                        claims[str(owner)] = json.loads(path.read_text())
+                    except FileNotFoundError:
+                        pass  # A rank may close while another inspects its lease.
                 else:
                     # A terminal owner cannot hold live pins. Reclaim only its
                     # hard links; shared payload remains until normal eviction.
@@ -34,7 +37,7 @@ class NodeCache:
         temp=path.with_name('.reservations-'+uuid.uuid4().hex)
         temp.write_text(json.dumps(values));os.replace(temp,path)
     def reserve(self,owner,blocks):
-        with _lease(self.root,'ledger',1,time.monotonic()+2):
+        with _lease(self.root,'ledger',1,time.monotonic()+self.cfg.get('node_ledger_wait_seconds', 2)):
             claims=self._claims();existing=claims.get(str(owner),{})
             proposed=dict(existing,**blocks);claims[str(owner)]=proposed
             unique={}
@@ -45,7 +48,7 @@ class NodeCache:
             if sum(unique.values())>self.limit:return False
             self._write(owner,proposed);return True
     def release(self,owner,keys):
-        with _lease(self.root,'ledger',1,time.monotonic()+2):
+        with _lease(self.root,'ledger',1,time.monotonic()+self.cfg.get('node_ledger_wait_seconds', 2)):
             path=Path(owner)/'node-reservations.json'
             values=json.loads(path.read_text()) if path.exists() else {}
             for key in keys:
@@ -79,18 +82,24 @@ class NodeCache:
                 reader=_reader(self.cfg)
                 blob=_read_block(reader,spec,self.cfg,deadline,on_retry=lambda **kw:_event(self.root,'retry',**kw))
             payload=_slice(blob,spec)
-            with _lease(self.root,'ledger',1,deadline):
-                claims=self._claims();reserved=set().union(*(set(v) for v in claims.values())) if claims else set()
-                if key not in claims.get(str(owner),{}):raise BosReadError('CachePublishFailed')
-                total=0;files=[]
-                for p in self.root.glob('*.block'):
-                    st=p.stat();total+=st.st_size;files.append((st.st_mtime,p,st))
-                for _,p,st in sorted(files):
-                    if total+len(blob)<=self.limit:break
-                    if p.stem not in reserved and st.st_nlink==1:p.unlink();total-=st.st_size
-                if total+len(blob)>self.limit:raise BosReadError('CachePublishFailed')
-                tmp=self.root/(key+'.tmp-'+uuid.uuid4().hex)
-                try:
-                    tmp.write_bytes(blob);os.replace(tmp,path);self._pin(path,owner)
-                finally:tmp.unlink(missing_ok=True)
+            # Stage the payload outside the ledger. In-flight staging is
+            # bounded by the number of download workers and their block sizes.
+            tmp = self.root / f'{key}.tmp-{os.getpid()}'
+            try:
+                tmp.write_bytes(blob)
+                with _lease(self.root,'ledger',1,deadline):
+                    claims=self._claims()
+                    reserved=set().union(*(set(v) for v in claims.values())) if claims else set()
+                    if key not in claims.get(str(owner),{}):raise BosReadError('CachePublishFailed')
+                    total=0;files=[]
+                    for p in self.root.glob('*.block'):
+                        st=p.stat();total+=st.st_size;files.append((st.st_mtime,p,st))
+                    for _,p,st in sorted(files):
+                        if total+len(blob)<=self.limit:break
+                        if p.stem not in reserved and st.st_nlink==1:p.unlink();total-=st.st_size
+                    if total+len(blob)>self.limit:raise BosReadError('CachePublishFailed')
+                    os.replace(tmp,path)
+                    self._pin(path,owner)
+            finally:
+                tmp.unlink(missing_ok=True)
             _event(self.root,'download',bytes=len(blob));return payload

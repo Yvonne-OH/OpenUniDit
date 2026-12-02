@@ -63,24 +63,10 @@ class _PipeResults:
         raise queue.Empty
 
 
-class BlockPrefetcher:
-    def __init__(self, runtime, options, worker_target=_download_worker):
-        self.runtime = {k:v for k,v in runtime.items() if k != 'sources'}
-        self.options = options
-        self.root = Path(runtime['cache_dir'])
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.limit = int(runtime['cache_bytes'])
-        self.node_cache = None
-        if runtime.get('node_cache_dir'):
-            from .node_cache import NodeCache
-            self.node_cache = NodeCache(runtime)
-        self.blocks = {}  # key -> spec, refs, ready, attempts, not_before
-        self.requests = {}  # original (epoch, batch) -> referenced block keys
-        self.active = None
+class DownloadProcess:
+    def __init__(self, worker_target=_download_worker):
         self.worker_target = worker_target
         self.process = None
-        self.closed = False
-        self.stats = Counter()
 
     def _spawn(self):
         # multiprocessing.spawn reimports training __main__ (Torch/model stack)
@@ -97,14 +83,57 @@ class BlockPrefetcher:
         self.commands=_PipeCommands(self.process.stdin)
         self.results=_PipeResults(self.process.stdout)
 
-    def _stop_worker(self):
+    def close(self):
         if self.process is None:
             return
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(timeout=5)
+        if getattr(self, 'staged_block', None) is not None:
+            self.staged_block.unlink(missing_ok=True)
         self.process.stdin.close();self.process.stdout.close()
         self.process=None
+
+    def submit(self, spec):
+        if self.process is None:
+            self._spawn()
+        shared = spec['runtime'].get('node_cache_dir')
+        self.staged_block = Path(shared) / f'{block_key(spec)}.tmp-{self.process.pid}' if shared else None
+        self.commands.put_nowait(spec)
+        self.deadline = time.monotonic() + float(spec['runtime'].get('sample_deadline_seconds', 45))
+
+    def poll(self):
+        try:
+            return self.results.get_nowait()
+        except queue.Empty:
+            exited = self.process.poll()
+            if exited is None and time.monotonic() < self.deadline:
+                raise
+            self.close()
+            return False, ('PrefetchDeadline' if exited is None else f'PrefetchWorkerExit{exited}'), None
+
+
+class BlockPrefetcher:
+    def __init__(self, runtime, options, worker_target=_download_worker):
+        self.runtime = {k:v for k,v in runtime.items() if k != 'sources'}
+        self.options = options
+        self.root = Path(runtime['cache_dir'])
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.limit = int(runtime['cache_bytes'])
+        self.node_cache = None
+        if runtime.get('node_cache_dir'):
+            from .node_cache import NodeCache
+            self.node_cache = NodeCache(runtime)
+        self.blocks = {}  # key -> spec, refs, ready, attempts, not_before
+        self.requests = {}  # original (epoch, batch) -> referenced block keys
+        self.active = None
+        if runtime.get('node_download_service'):
+            from .node_download import NodeDownloadClient
+            self.download = NodeDownloadClient(self.root, runtime['concurrency_per_node'])
+        else:
+            self.download = DownloadProcess(worker_target)
+        self.closed = False
+        self.stats = Counter()
 
     def admit(self, tag, specs):
         if tag in self.requests:
@@ -117,10 +146,17 @@ class BlockPrefetcher:
             raise PrefetchFailure(f'One BOS batch needs {required} cache bytes; rank budget is {self.limit}')
         extra = sum(spec['block_size'] for key, spec in unique.items() if key not in self.blocks)
         used = sum(row['spec']['block_size'] for row in self.blocks.values())
-        if used+extra > self.limit:
+        fair_share = self.runtime.get('node_rank_soft_bytes', self.limit)
+        if used+extra > self.limit or (self.requests and extra and used+extra > fair_share):
             return False
         if self.node_cache is not None:
-            if not self.node_cache.reserve(self.root,{k:s['block_size'] for k,s in unique.items()}):
+            try:
+                if not self.node_cache.reserve(self.root,{k:s['block_size'] for k,s in unique.items()}):
+                    return False
+            except TimeoutError:
+                if not self.runtime.get('node_download_service'):
+                    raise
+                self.stats['admission_busy'] += 1
                 return False
         self.requests[tag] = tuple(unique)
         for key, spec in unique.items():
@@ -135,30 +171,31 @@ class BlockPrefetcher:
         return tag in self.requests and all(self.blocks[k]['ready'] for k in self.requests[tag])
 
     def release(self, tag):
-        for key in self.requests.pop(tag, ()):
-            row = self.blocks[key]
-            row['refs'] -= 1
-            if row['refs'] == 0:
-                if not row['ready'] or self.active == key:
-                    raise PrefetchFailure('Cannot release an unfinished BOS block')
-                if self.node_cache is not None:self.node_cache.release(self.root,[key])
-                else:(self.root/(key+'.block')).unlink(missing_ok=True)
-                del self.blocks[key]
-                self.stats['evicted_blocks'] += 1
+        keys = self.requests.get(tag, ())
+        last = [key for key in keys if self.blocks[key]['refs'] == 1]
+        for key in last:
+            if not self.blocks[key]['ready'] or self.active == key:
+                raise PrefetchFailure('Cannot release an unfinished BOS block')
+        # Preserve the complete request if the node ledger is busy.
+        if last and self.node_cache is not None:
+            self.node_cache.release(self.root, last)
+        self.requests.pop(tag, None)
+        for key in keys:
+            self.blocks[key]['refs'] -= 1
+        for key in last:
+            if self.node_cache is None:
+                (self.root/(key+'.block')).unlink(missing_ok=True)
+            del self.blocks[key]
+            self.stats['evicted_blocks'] += 1
 
     def poll(self):
         now = time.monotonic()
         if self.active is not None:
             row = self.blocks[self.active]
             try:
-                ok, code, status = self.results.get_nowait()
+                ok, code, status = self.download.poll()
             except queue.Empty:
-                timeout = float(self.runtime.get('sample_deadline_seconds', 45))
-                if self.process.poll() is None and now-self.started < timeout:
-                    return
-                exited = self.process.poll()
-                self._stop_worker()
-                ok, code, status = False, ('PrefetchDeadline' if exited is None else f'PrefetchWorkerExit{exited}'), None
+                return
             if ok:
                 row['ready'] = True
                 self.stats['downloaded_blocks'] += 1
@@ -185,16 +222,14 @@ class BlockPrefetcher:
             self.active = None
         for key, row in self.blocks.items():
             if not row['ready'] and row['not_before'] <= now:
-                if self.process is None:
-                    self._spawn()
+                self.download.submit(row['spec'])
                 row['attempts'] += 1
-                self.commands.put_nowait(row['spec'])
-                self.active, self.started = key, time.monotonic()
+                self.active = key
                 break
 
     def close(self):
         self.closed = True
-        self._stop_worker()
+        self.download.close()
 
 
 class ReadyDispatcher:
@@ -206,6 +241,7 @@ class ReadyDispatcher:
         self.releases = queue.Queue()
         self.error = None
         self.stats = Counter()
+        self._release_pending = None
         self.thread = threading.Thread(target=self._run, name='bos-ready-dispatch', daemon=True)
 
     def start(self):
@@ -216,6 +252,10 @@ class ReadyDispatcher:
 
     def _run(self):
         try:
+            if getattr(self.prefetcher, 'runtime', {}).get('node_download_service') and sys.platform == 'linux':
+                # Linux niceness is per thread. Planning must yield CPU to the
+                # training thread and to the PFS worker processes.
+                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
             self._dispatch()
         except Exception as exc:
             self.error = exc if isinstance(exc, PrefetchFailure) else PrefetchFailure(
@@ -225,9 +265,19 @@ class ReadyDispatcher:
 
     def _drain_releases(self):
         while True:
-            try: tag = self.releases.get_nowait()
-            except queue.Empty: break
-            self.prefetcher.release(tag)
+            if self._release_pending is None:
+                try:
+                    self._release_pending = self.releases.get_nowait()
+                except queue.Empty:
+                    return
+            try:
+                self.prefetcher.release(self._release_pending)
+            except TimeoutError:
+                if not getattr(self.prefetcher, 'runtime', {}).get('node_download_service'):
+                    raise
+                self.stats['release_busy'] += 1
+                return
+            self._release_pending = None
 
     def _dispatch(self):
         pending = []
@@ -252,7 +302,7 @@ class ReadyDispatcher:
             for tag, _, specs in pending:
                 if specs:
                     admitted = self.prefetcher.admit(tag,specs)
-                    if not admitted and self.prefetcher.node_cache is not None:break
+                    if not admitted and getattr(self.prefetcher, 'node_cache', None) is not None:break
             pfs = next((i for i,(_,_,specs) in enumerate(pending) if not specs),None)
             bos = next((i for i,(tag,_,specs) in enumerate(pending) if specs and self.prefetcher.ready(tag)),None)
             chosen = bos if bos is not None and (pfs is None or streak >= self.options.get('max_pfs_streak',8)) else pfs

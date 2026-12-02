@@ -38,7 +38,7 @@ def _key_columns(indices, read_keys_fn, read_columns_fn, chunk_size):
 
 def reorder_for_tar_locality(indices, read_keys_fn=None, rank_batch_size=1,
                              world_size=1, block_samples=128, seed=0, *,
-                             read_columns_fn=None, key_chunk_size=65536):
+                             read_columns_fn=None, key_chunk_size=65536, as_array=False):
     """Return each input occurrence once, with long same-shard runs per rank.
 
     Shard-local blocks are shuffled uniformly, then assigned to the currently
@@ -61,7 +61,7 @@ def reorder_for_tar_locality(indices, read_keys_fn=None, rank_batch_size=1,
     if read_columns_fn is None and read_keys_fn is None:
         raise ValueError("TAR locality requires read_keys_fn or read_columns_fn")
     if len(indices) == 0:
-        return []
+        return np.asarray(indices, dtype=np.int64) if as_array else []
     items = np.asarray(indices)
     if items.ndim != 1 or items.dtype.kind not in "iu":
         raise ValueError("indices must be a one-dimensional integer sequence")
@@ -102,4 +102,4 @@ def reorder_for_tar_locality(indices, read_keys_fn=None, rank_batch_size=1,
         result[tail:tail + length - common] = lane[common:]
         tail += length - common
     assert tail == len(items)
-    return result.tolist()
+    return result if as_array else result.tolist()

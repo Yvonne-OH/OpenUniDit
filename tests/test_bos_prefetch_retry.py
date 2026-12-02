@@ -7,7 +7,7 @@ class Retry(unittest.TestCase):
   p=BlockPrefetcher({'cache_dir':root,'cache_bytes':100},{'mode':mode,'max_download_rounds':3})
   p.admit((0,0),[dict(bucket='b',key='k',manifest_sha256='x',block_offset=0,block_size=10)])
   p.active=next(iter(p.blocks));p.blocks[p.active]['attempts']=3
-  p.results=queue.Queue();p.results.put((False,code,None));return p
+  p.download.results=queue.Queue();p.download.results.put((False,code,None));return p
  def test_optional_timeout_cools_and_retains_quota(self):
   with tempfile.TemporaryDirectory() as tmp:
    p=self.prefetcher(tmp,'pfs_backed','TimeoutError');p.poll()

@@ -68,6 +68,11 @@ def _identity(value):
     return value
 
 
+def _deprioritize_bos_decode(_worker_id):
+    if os.name == 'posix':
+        os.nice(5)
+
+
 class BosNotReady(TimeoutError):
     """A bounded background-only poll has no decoded batch yet."""
 
@@ -126,14 +131,22 @@ class BosReadyDataStream(ReadyDataStream):
             raise ValueError('LOCAL_WORLD_SIZE must be positive')
         from data.sdk.resilient import _root
         base = _root(self._original_runtime)
+        node_service = self._background_poll and self.options.get('node_shared_cache', True)
+        budget = int(self._original_runtime.get('cache_bytes', 2*2**30))
+        if node_service:
+            from data.sdk.node_download import job_cache_root
+            base = job_cache_root(base, budget, self._original_runtime['concurrency_per_node'])
         self._cache, self._cache_lock = new_cache(base,getattr(self.sampler,'rank',0))
         runtime = dict(self._original_runtime,cache_dir=str(self._cache),admission_dir=str(base),
                        cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30))//local_world,
                        cache_only=True)
-        if self.options.get('node_shared_cache', False):
+        if node_service or self.options.get('node_shared_cache', False):
             runtime.update(node_cache_dir=str(base/'shared-v1'),
                            node_cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30)),
                            cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30)))
+        if node_service:
+            runtime.update(node_download_service=True, node_rank_soft_bytes=budget//local_world,
+                           node_ledger_wait_seconds=.1)
         self.data.bos_config = runtime
         # Fork decoder workers BEFORE starting any dispatcher thread/download
         # process. Their workers only receive READY requests through this queue.
@@ -143,17 +156,23 @@ class BosReadyDataStream(ReadyDataStream):
         self.loader = torch.utils.data.DataLoader(ds,batch_size=None,collate_fn=_identity,
             num_workers=workers,in_order=False,persistent_workers=False,
             prefetch_factor=int(self.training_cfg.get('dataloader_prefetch_factor',self.training_cfg.get('prefetch_factor',4))),
-            timeout=1.,multiprocessing_context=ctx)
+            timeout=1.,multiprocessing_context=ctx,
+            worker_init_fn=_deprioritize_bos_decode if node_service else None)
         raw = iter(self.loader)
         snapshot = ConsumptionCursor(self.cursor.epoch,len(self.sampler),self.cursor.frontier,
                                      [pair[:] for pair in self.cursor.ranges])
         requests = _TaggedSampler(self.sampler,snapshot)
         prefetcher = BlockPrefetcher(runtime,dict(self.options,mode=self.options.get('mode','pfs_backed')))
-        self._dispatcher = ReadyDispatcher(requests,self.data.bos_prefetch_specs,self._jobs,prefetcher,self.options,workers)
+        dispatch_options = dict(self.options)
+        if node_service:
+            dispatch_options['lookahead_batches'] = min(dispatch_options.get('lookahead_batches', 8), 8)
+        self._dispatcher = ReadyDispatcher(requests, self.data.bos_prefetch_specs, self._jobs,
+                                           prefetcher, dispatch_options, workers)
         self.iterator = _ReleasedIterator(self,raw)
         self._dispatcher.start()
-        self.logger.info('BOS async ready dispatch: epoch=%d lookahead=%d rank_cache_bytes=%d; original batch quotas preserved',
-                         self.cursor.epoch,self.options.get('lookahead_batches',128),runtime['cache_bytes'])
+        self.logger.info('BOS async ready dispatch: epoch=%d lookahead=%d scheduler=%s cache_bytes=%d',
+                         self.cursor.epoch, dispatch_options.get('lookahead_batches', 128),
+                         'node' if node_service else 'rank', runtime['cache_bytes'])
 
     def _check_dispatcher(self):
         if self._dispatcher.error is not None:

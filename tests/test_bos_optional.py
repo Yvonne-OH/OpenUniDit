@@ -103,6 +103,34 @@ class Tests(unittest.TestCase):
             self.assertTrue(all(i<43 for pool in sampler.pfs_mode_indices.values() for i in pool))
             self.assertEqual(len(sampler),len(sampler.pfs)+len(sampler.bos))
 
+    def test_packed_bos_plan_matches_legacy_request_ids(self):
+        import random
+        from optimizations.opportunistic_bos import UniqueBosSampler
+        for rank in range(2):
+            sampler = UniqueBosSampler({'a': list(range(111)), 'b': list(range(111, 188)), 'c': [189]},
+                                       batch_size=2, bucket_batch_sizes={'b': 3},
+                                       world_size=2, rank=rank, seed=42)
+            for locality in (False, True):
+                if locality:
+                    sampler.configure_tar_locality({'block_samples': 8}, lambda xs: (
+                        [0] * len(xs), [i // 13 for i in xs], [i // 2 for i in xs]))
+                sampler.set_start_batch(7, epoch=1)
+                seed = sampler.seed + sampler.epoch if sampler.randomize_order_on_start else sampler.seed
+                rng = random.Random(seed)
+                pools = {k: list(v) for k, v in sampler.bucket_indices.items()}
+                for pool in pools.values():
+                    rng.shuffle(pool)
+                if locality:
+                    sampler._activate_tar_locality(pools, dict.fromkeys(pools, 0), seed)
+                order = [(k, j) for k, n in sampler._counts().items() for j in range(n)]
+                rng.shuffle(order)
+                expected = []
+                for key, j in order[7:]:
+                    size = sampler._batch_size_for_bucket(key)
+                    start = (j * sampler.world_size + rank) * size
+                    expected.append(pools[key][start:start+size])
+                self.assertEqual(list(sampler), expected)
+
     def test_rollback_unfinished_window_replays_without_extra_quota(self):
         self.network['status']=403
         s=self.stream(MixedDataset(self.cfg,self.spec,pfs=6,bos=2))

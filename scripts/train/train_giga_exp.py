@@ -158,11 +158,13 @@ class TrainingDataStream:
         self.logger.warning("DataLoader workers rebuilt at epoch=%d batch=%d", self.epoch, self.batch_offset)
 
 
-def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=None):
+def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=None, allow_empty=False):
     """Synchronize failures before rebuilding workers or starting any backward."""
     batch, error, status = None, None, 0
     exhausted = False
     optional = getattr(stream, "optional_bos", False)
+    if optional and pending_batch is not None and pending_batch.get('_optional_bos_padding'):
+        pending_batch = None
     read_started = time.perf_counter()
     try:
         batch = pending_batch if pending_batch is not None else stream.next_batch()
@@ -175,21 +177,22 @@ def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=N
         else:
             status = 3 if _data_error_category(exc) == "executor_bug" else 1
         if exhausted:
-            logger.info("step=%d micro=%s PFS exhausted; no waiting for optional BOS", step, micro_idx)
+            logger.debug("step=%d micro=%s local data quota exhausted; no decoded BOS batch", step, micro_idx)
         else:
             logger.warning("step=%d micro=%s batch read failed (status=%d): %s", step, micro_idx, status, exc)
     finally:
         stream.last_fetch_seconds = (time.perf_counter() - read_started) if pending_batch is None else 0.0
-    flag = torch.tensor([status, int(exhausted)] if optional else [status], device=device)
+    flag = torch.tensor([status, int(not exhausted)] if optional else [status], device=device)
     dist.all_reduce(flag, op=dist.ReduceOp.MAX)
     status = int(flag[0].item())
     if status == 3:
         raise RuntimeError("A rank encountered a fatal DataLoader error") from error
-    if optional and flag[1].item():
-        if batch is not None:
-            stream.defer_batch(batch)
-        stream.quota_exhausted = True
-        return None
+    if optional and status == 0 and exhausted:
+        if not flag[1].item() and not allow_empty:
+            logger.info("step=%d micro=%s all ranks exhausted PFS with no decoded BOS ready", step, micro_idx)
+            stream.quota_exhausted = True
+            return None
+        return stream.padding_batch()
     if status and batch is not None and getattr(stream, "ready_first", False):
         stream.defer_batch(batch)
     if status == 2:
@@ -1706,7 +1709,8 @@ def main():
 
     def fetch_microbatch(index, pending=None):
         started = time.perf_counter()
-        batch = next_training_batch(data_stream, device, logger, next_step, index, pending)
+        batch = next_training_batch(data_stream, device, logger, next_step, index, pending,
+                                    allow_empty=0 < index < grad_accum)
         cursor = (data_stream.epoch, data_stream.batch_offset)
         return batch, cursor, time.perf_counter() - started, data_stream.last_fetch_seconds
 
@@ -1774,7 +1778,8 @@ def main():
                 continue
             consecutive_batch_skips = 0
             window.append((batch, cursor))
-            local_samples += len(batch["pixel_values"])
+            if not batch.get("_optional_bos_padding"):
+                local_samples += len(batch["pixel_values"])
 
         if getattr(data_stream, "quota_exhausted", False):
             # The entire accumulation window is fetched before backward, so
@@ -1788,6 +1793,7 @@ def main():
         validation_due = (cfg["validation"].get("enabled", True) and
                           next_step % int(cfg["validation"].get("every_n_steps", 1000)) == 0)
         for micro_idx, (batch, cursor) in enumerate(window):
+            padding = batch.get("_optional_bos_padding", False)
             pixels = torch.from_numpy(batch["pixel_values"]).to(device)
             captions = batch["captions"]
             last_captions = captions
@@ -1821,11 +1827,11 @@ def main():
                 pred = engine(xt.to(dtype), sigma * 1000, text, mask)
             diff_sq = (pred.float() - (noise - latents).float()).square()
             per_sample_loss = diff_sq.flatten(1).mean(1)
-            loss = per_sample_loss.sum() * loss_scale
+            loss = pred.flatten()[:0].sum().float() if padding else per_sample_loss.sum() * loss_scale
             # MoE router aux loss (load_balance/z_loss 等, 各层权重已在 MoEFFN 内乘好):
             # 加入总 loss 一起 backward, aux 权重相对主 loss 很小 (~1e-2 量级), 不影响主任务收敛
             moe_aux_list = getattr(engine.module, "moe_aux_losses", None)
-            if moe_aux_list:
+            if moe_aux_list and not padding:
                 moe_aux_total = torch.stack(moe_aux_list).mean()
                 loss = loss + moe_aux_total
                 micro_moe_aux.append(moe_aux_total.detach())
@@ -1845,10 +1851,12 @@ def main():
             # Advance DeepSpeed's micro-step counter after every successful backward.
             with monitor.phase("optimizer"):
                 engine.step()
-            if tar_usage is not None:
+            if tar_usage is not None and not padding:
                 tar_usage.record_batch(batch)
             if sample_readout:
                 readout_payload = readout_update_metrics(engine.module.readout, readout_before)
+            if padding:
+                continue
             monitor.record_micro(latents.shape[0], math.prod(latents.shape[-3:]) // math.prod(engine.module.patch_size), mask, text.shape[1])
             sigma_monitor.record_micro(sigma, per_sample_loss, mask, cfg_dropped,
                                        (pixels.shape[-1], pixels.shape[-2]),
@@ -1961,7 +1969,7 @@ def main():
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
                 pending_batch = next_training_batch(data_stream, device, logger, step, "validation")
-                if pending_batch is not None:
+                if pending_batch is not None and not pending_batch.get("_optional_bos_padding"):
                     if rank == 0:
                         logger.info("🔍 step=%d 每卡对 next batch 推理", step)
                     # 验证是纯前向、无集合通信, 单 rank 失败不影响其他 rank; 兜底避免 val OOM 带崩整个作业
