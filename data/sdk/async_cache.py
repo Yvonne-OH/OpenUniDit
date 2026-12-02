@@ -154,6 +154,7 @@ class BlockPrefetcher:
             if ok:
                 row['ready'] = True
                 self.stats['downloaded_blocks'] += 1
+                self.stats['completed_block_bytes'] += row['spec']['block_size']
             else:
                 transient = code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'CachePublishFailed'} or status in {408,429,500,502,503,504}
                 if not transient or row['attempts'] >= int(self.options.get('max_download_rounds', 3)):

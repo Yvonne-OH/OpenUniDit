@@ -61,7 +61,7 @@ components:
     padding_side: right
     enable_thinking: false
     attn_implementation: sdpa
-    max_length: 1280
+    max_length: 640
     frozen_inference_mode: true
     reference_gdn_cuda_graph: true
     gdn_graph_max_entries: 8
@@ -170,13 +170,24 @@ dataset:
       endpoint: https://bj.bcebos.com
       route: public
       timeout: 8
+    caption_mode: long_and_short  # 2026-12-02: each image contributes long + short samples
     sources:
-    - name: center_taisu
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/taisu_20261201/center_taisu-e98935b899b0.json
-      sha256: e98935b899b01ca090315c4df63a76eed8c9e63e02f511aa786afc210416904f
-    - name: center_taisu_cap9b_history
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/taisu_20261201/center_taisu_cap9b_history-d653af0ce87b.json
-      sha256: d653af0ce87b62d5bb6241947279dd65917ed69d153b711150dc59d0db9ad5fb
+    - name: center_fixed4096_production_vendor_tuoshu  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_production_vendor_tuoshu-910699ca7ca0.json
+    - name: center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu-d7f4fbf9255e.json
+    - name: center_fixed4096_production_spider  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_production_spider-7fe312f7bb04.json
+    - name: center_fixed4096_history_cap9b_window5_20261125_spider  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_cap9b_window5_20261125_spider-89c3462b00df.json
+    - name: center_fixed4096_history_cap9b_window5_20261125_flickr  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_cap9b_window5_20261125_flickr-c15723c0e7b1.json
+    - name: center_fixed4096_history_center_caption_v1_flickr  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_center_caption_v1_flickr-2f2a2d473504.json
+    - name: center_taisu  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_taisu-bdbe50cbd81a.json
+    - name: center_taisu_cap9b_history  # 2026-12-02
+      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_taisu_cap9b_history-1896ff409e75.json
     block_samples: 128
     block_bytes: 16777216
     cache_dir: /tmp/giga-bos-mixed-cache

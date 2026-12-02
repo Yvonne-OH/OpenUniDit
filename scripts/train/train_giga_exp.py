@@ -1305,6 +1305,8 @@ def main():
     device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
+    from optimizations.data_step_info import DataStepInfo
+    data_step_info = DataStepInfo(cfg.get('dataset', {}).get('bos_dataset', {}) or {}, rank, logger, None)
     if rank == 0:
         logger.info("distributed world_size=%s node_rank=%s global_rank=%s local_rank=%s", os.environ.get("WORLD_SIZE", "1"), os.environ.get("GIGA_NODE_RANK", os.environ.get("NODE_RANK", "0")), os.environ.get("RANK", "0"), os.environ.get("LOCAL_RANK", "0"))
     checkpoint_dir = output_dir / "checkpoints" / "state"
@@ -1696,11 +1698,13 @@ def main():
         else:
             logger.info("Text encoder running serially (CUDA CFG dropout)")
 
+    data_step_info.stream = data_stream
     progress = tqdm(total=max_steps, initial=step, disable=rank != 0, dynamic_ncols=True, desc="🚂 stage_1")
     throughput_window = collections.deque()  # (时刻, 累计样本), 60s 滑动窗口算 samples/s
     lookahead = None  # 跨 step 预取缓存: ((batch, fetch_s, read_s), prepared_text), step 边界保持
     while step < max_steps and not getattr(data_stream, "quota_exhausted", False):
         next_step = step + 1
+        data_step_info.begin()
         if "training_profiler" in locals():
             training_profiler.begin_update(next_step)
         monitoring_step = monitor.begin_update(next_step)
@@ -1847,6 +1851,7 @@ def main():
         engine.giga_samples_seen = samples_seen
         loss_value = metric_loss / metric_samples
         sigma_mean = metric_sigma / metric_samples
+        data_step_info.end(step, window)
         perf_payload = monitor.end_update(step, lr=lr_now, loss=loss_value,
             grad_norm=engine.get_global_grad_norm() if monitoring_step else None,
             skipped_batches=skipped_this_update, data_requests=data_requests,

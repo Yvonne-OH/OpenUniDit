@@ -27,13 +27,37 @@ def load_sources(cfg):
         names.add(name)
         raw = Path(source['manifest']).read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
-        if digest != source.get('sha256'):
+        expected = source.get('sha256')
+        if expected is None:
+            expected = Path(str(source['manifest']) + '.sha256').read_text().strip()
+        if digest != expected:
             raise ValueError('BOS manifest digest mismatch; publish a new immutable version')
         manifest = json.loads(raw)
         if not manifest.get('shards'):
             raise ValueError('BOS source manifest has no shards')
+        mode = cfg.get('caption_mode', 'long')
+        if mode not in ('long', 'long_and_short'):
+            raise ValueError('Invalid BOS caption_mode')
+        manifest['_caption_mode'] = mode
         result.append((name, digest, manifest))
     return result
+
+
+def shard_rows(shard):
+    if 'rows_parquet' not in shard:
+        return shard['rows']
+    import pyarrow.parquet as pq
+    path = Path(shard['rows_parquet'])
+    # Offline preparation is mandatory: never fetch metadata over the network
+    # from the training worker or silently accept an incomplete source.
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != shard['rows_sha256']:
+        raise ValueError('BOS normalized parquet digest mismatch')
+    import io
+    rows = pq.read_table(io.BytesIO(raw)).to_pylist()
+    if len(rows) != shard['images']:
+        raise ValueError('BOS normalized parquet row count mismatch')
+    return rows
 
 
 def build_rows(sources, block_samples=128, block_bytes=16*2**20):
@@ -49,7 +73,7 @@ def build_rows(sources, block_samples=128, block_bytes=16*2**20):
             source = 'bos:' + name + ':' + hashlib.sha256(root.encode()).hexdigest()[:12]
             blocks = []
             block = []
-            for row in sorted(shard['rows'], key=lambda r: r['off']):
+            for row in sorted(shard_rows(shard), key=lambda r: r['off']):
                 if block and (len(block) >= block_samples or row['off']+row['size']-block[0]['off'] > block_bytes):
                     blocks.append(block); block=[]
                 if row['off'] < 0 or row['size'] <= 0 or row['size'] > 64*2**20:
@@ -59,18 +83,26 @@ def build_rows(sources, block_samples=128, block_bytes=16*2**20):
             for block in blocks:
                 start=block[0]['off']; size=block[-1]['off']+block[-1]['size']-start
                 for row in block:
-                    ident=(bucket,key,row['off'],row['caption'])
-                    if ident in seen:
-                        raise ValueError('Duplicate BOS sample across source manifests')
-                    seen.add(ident)
-                    if len(row['sha256']) != 64 or not row['caption'].strip() or min(row['w'],row['h']) <= 0:
-                        raise ValueError('BOS row needs sha256, caption and dimensions')
-                    sample_id=int.from_bytes(hashlib.sha256(json.dumps(ident).encode()).digest()[:8],'big') & ((1<<63)-1)
-                    records.append(dict(sample_id=sample_id,source=source,is_edit=False,
-                        image_path=f'bostar://{root}/{stem}/{row["off"]}:{row["size"]}',
-                        blob_off=row['off'],blob_size=row['size'],width=row['w'],height=row['h'],caption=row['caption'],
-                        metadata={'bos':{'bucket':bucket,'key':key,'offset':row['off'],'size':row['size'],
-                            'sha256':row['sha256'],'manifest_sha256':digest,'block_offset':start,'block_size':size}}))
+                    mode = manifest.get('_caption_mode', 'long')
+                    captions = [('long', row['caption'])]
+                    if mode == 'long_and_short':
+                        short = row.get('caption_medium')
+                        if not isinstance(short, str) or not short.strip():
+                            raise ValueError('BOS long_and_short requires normalized caption_medium')
+                        captions.append(('short', short))
+                    for variant, caption in captions:
+                        ident=(bucket,key,row['off'],caption) if mode == 'long' else (bucket,key,row['off'],variant,caption)
+                        if ident in seen:
+                            raise ValueError('Duplicate BOS sample across source manifests')
+                        seen.add(ident)
+                        if len(row['sha256']) != 64 or not caption.strip() or min(row['w'],row['h']) <= 0:
+                            raise ValueError('BOS row needs sha256, caption and dimensions')
+                        sample_id=int.from_bytes(hashlib.sha256(json.dumps(ident).encode()).digest()[:8],'big') & ((1<<63)-1)
+                        records.append(dict(sample_id=sample_id,source=source,is_edit=False,
+                            image_path=f'bostar://{root}/{stem}/{row["off"]}:{row["size"]}',
+                            blob_off=row['off'],blob_size=row['size'],width=row['w'],height=row['h'],caption=caption,
+                            metadata={'bos':{'bucket':bucket,'key':key,'offset':row['off'],'size':row['size'],
+                                'sha256':row['sha256'],'manifest_sha256':digest,'block_offset':start,'block_size':size}}))
     return records
 
 
@@ -89,6 +121,7 @@ class BosMixedTarDataset(TarParquetDataset):
     def _index_fingerprint(self, *args, **kwargs):
         base=super()._index_fingerprint(*args, **kwargs)
         spec={'base':base,'bos_version':1,'sources':[(n,d) for n,d,_ in self.bos_sources],
+              'caption_mode':self.bos_config.get('caption_mode','long'),
               'block_samples':self.bos_config.get('block_samples',128),'block_bytes':self.bos_config.get('block_bytes',16*2**20)}
         return hashlib.sha256(json.dumps(spec,sort_keys=True).encode()).hexdigest()
 
