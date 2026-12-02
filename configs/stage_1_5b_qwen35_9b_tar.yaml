@@ -318,6 +318,7 @@ validation:
         prompt: 'A small green cup inside a large transparent glass bowl, with a yellow plate to the right of the bowl, all objects fully visible.'
 
 training:
+  bos_resume_policy: step  # 2026-12-02: 允许按当前 PFS+BOS 计划近似续读
   enabled: true
   t2v_only: true
   cfg_dropout: 0.1

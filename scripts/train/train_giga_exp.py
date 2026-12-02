@@ -598,7 +598,18 @@ def sampler_signature(sampler):
     return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
-def restore_data_cursor(engine, sampler, step, grad_accum, logger):
+def restore_data_cursor(engine, sampler, step, grad_accum, logger, bos_resume_policy="strict"):
+    if bos_resume_policy not in ("strict", "step"):
+        raise ValueError("training.bos_resume_policy must be strict or step")
+
+    def approximate_bos_cursor():
+        if bos_resume_policy != "step":
+            raise ValueError("BOS mixed dataset has no compatible saved cursor; set training.bos_resume_policy=step to accept approximate resume")
+        epoch, offset = divmod(step * grad_accum, len(sampler))
+        engine.giga_data_cursor = None
+        engine.giga_ready_resume_state = None
+        logger.warning("BOS_CURSOR_APPROXIMATE data_step=%d grad_accum=%d epoch=%d batch=%d: current PFS+BOS plan prefix treated as consumed; old out-of-order state discarded; omissions/repeats possible", step, grad_accum, epoch, offset)
+        return epoch, offset
     cursor = getattr(engine, "giga_data_cursor", None)
     bos_strict_resume = getattr(sampler, "bos_index_fingerprint", None) is not None and step > 0
     if isinstance(cursor, dict) and cursor.get("version") == 2:
@@ -613,7 +624,7 @@ def restore_data_cursor(engine, sampler, step, grad_accum, logger):
                             selected["epoch"], selected["batch_offset"])
                 return int(selected["epoch"]), int(selected["batch_offset"])
         if bos_strict_resume:
-            raise ValueError("BOS mixed dataset has no compatible saved cursor; start a new data run from weights")
+            return approximate_bos_cursor()
         logger.warning("ready-first 游标与当前 pipeline/卡数/采样配置不兼容；按 step 估算位置")
         return divmod(step * grad_accum, len(sampler))
     if cursor:
@@ -624,11 +635,11 @@ def restore_data_cursor(engine, sampler, step, grad_accum, logger):
             logger.info("恢复实际数据游标: epoch=%d batch=%d", epoch, offset)
             return epoch, offset
         if bos_strict_resume:
-            raise ValueError("BOS mixed dataset has no compatible saved cursor; start a new data run from weights")
+            return approximate_bos_cursor()
         logger.warning("采样配置/卡数/数据量已变化，旧数据游标不兼容；按 step 估算位置，不能保证精确续读")
     elif step:
         if bos_strict_resume:
-            raise ValueError("BOS mixed dataset has no compatible saved cursor; start a new data run from weights")
+            return approximate_bos_cursor()
         logger.warning("旧 checkpoint 没有实际数据游标；按 step 估算位置，历史跳样本无法重建")
     return divmod(step * grad_accum, len(sampler))
 
@@ -1288,6 +1299,8 @@ def main():
     cfg = yaml.safe_load((ROOT / args.config).read_text()) if not Path(args.config).is_absolute() else yaml.safe_load(Path(args.config).read_text())
     from optimizations.data_cursor_start import parse_data_cursor_start
     parse_data_cursor_start(cfg["training"].get("data_cursor_start", "auto"))
+    if cfg["training"].get("bos_resume_policy", "strict") not in ("strict", "step"):
+        raise ValueError("training.bos_resume_policy must be strict or step")
     swanlab_key = cfg.get("logging", {}).get("swanlab", {}).pop("api_key", None)
     if swanlab_key and cfg["logging"]["swanlab"].get("enabled"):
         os.environ["SWANLAB_API_KEY"] = str(swanlab_key)
@@ -1499,14 +1512,20 @@ def main():
             if int(saved_order["block_samples"]) != int(locality_cfg.get("block_samples", 128)):
                 raise ValueError("Do not change TAR locality block_samples while resuming an existing order")
             batch_sampler.configure_tar_locality(saved_order, read_columns_fn=data.records.read_columns)
-    epoch, batch_offset = restore_data_cursor(engine, batch_sampler, step - data_origin_step, grad_accum, logger)
+    epoch, batch_offset = restore_data_cursor(engine, batch_sampler, step - data_origin_step, grad_accum, logger,
+                                              cfg["training"].get("bos_resume_policy", "strict"))
     if locality_enabled and (saved_order is None or getattr(engine, "giga_ready_resume_state", None) is None):
         # Legacy requests already delivered out of order retain their identities.
         # The new permutation starts after the latest consumed request on any rank.
         exact_cursor = (getattr(engine, "giga_data_cursor", None)
                         if getattr(engine, "giga_ready_resume_state", None) is not None else None)
-        activation_epoch, activation_batch = locality_activation(
-            exact_cursor, epoch, batch_offset, steps_per_epoch)
+        if getattr(batch_sampler, "optional_bos_policy", None) is not None:
+            # Finite lanes retain epoch-zero permutations; the cursor skips
+            # consumed requests without reactivating locality at the offset.
+            activation_epoch, activation_batch = 0, 0
+        else:
+            activation_epoch, activation_batch = locality_activation(
+                exact_cursor, epoch, batch_offset, steps_per_epoch)
         policy = {"version": 1, "block_samples": int(locality_cfg.get("block_samples", 128)),
                   "activation_epoch": activation_epoch, "activation_batch": activation_batch}
         batch_sampler.configure_tar_locality(policy, read_columns_fn=data.records.read_columns)
