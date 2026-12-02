@@ -1,3 +1,5 @@
+> 2026-12-02: New default async policy is `pfs_backed`: decoded BOS only, PFS fallback, finite quotas and early completion. See [PFS_BACKED_BOS.md](PFS_BACKED_BOS.md). The fixed-quota async results below describe the older policy. Both production enable switches remain false.
+
 # 可选 PFS + BOS 混合读取
 
 指定 launcher `scripts/train/train_giga_exp_stage_1_5b_qwen35_9b_tar.sh` 默认使用 `configs/stage_1_5b_qwen35_9b_tar.yaml`。新增 `dataset.bos_dataset.enabled: false`；未配置和 false 均选择原 `TarParquetDataset`，不读取 BOS 清单/凭证、不请求网络、不改索引指纹。现有 PFS、giga_dataset、synthetic_text_dataset 与 bucket 权重不变。

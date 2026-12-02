@@ -161,23 +161,35 @@ class TrainingDataStream:
 def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=None):
     """Synchronize failures before rebuilding workers or starting any backward."""
     batch, error, status = None, None, 0
+    exhausted = False
+    optional = getattr(stream, "optional_bos", False)
     read_started = time.perf_counter()
     try:
         batch = pending_batch if pending_batch is not None else stream.next_batch()
     except Exception as exc:
         error = exc
-        if "DataLoader timed out" in str(exc):
+        if optional and _data_error_category(exc) == "quota_exhausted":
+            exhausted = True
+        elif "DataLoader timed out" in str(exc):
             status = 2
         else:
             status = 3 if _data_error_category(exc) == "executor_bug" else 1
-        logger.warning("step=%d micro=%s batch read failed (status=%d): %s", step, micro_idx, status, exc)
+        if exhausted:
+            logger.info("step=%d micro=%s PFS exhausted; no waiting for optional BOS", step, micro_idx)
+        else:
+            logger.warning("step=%d micro=%s batch read failed (status=%d): %s", step, micro_idx, status, exc)
     finally:
         stream.last_fetch_seconds = (time.perf_counter() - read_started) if pending_batch is None else 0.0
-    flag = torch.tensor([status], device=device)
+    flag = torch.tensor([status, int(exhausted)] if optional else [status], device=device)
     dist.all_reduce(flag, op=dist.ReduceOp.MAX)
-    status = int(flag.item())
+    status = int(flag[0].item())
     if status == 3:
         raise RuntimeError("A rank encountered a fatal DataLoader error") from error
+    if optional and flag[1].item():
+        if batch is not None:
+            stream.defer_batch(batch)
+        stream.quota_exhausted = True
+        return None
     if status and batch is not None and getattr(stream, "ready_first", False):
         stream.defer_batch(batch)
     if status == 2:
@@ -200,7 +212,13 @@ def make_training_data_stream(data, sampler, training_cfg, logger, epoch=0, batc
     if bos_async:
         if not training_cfg.get("ready_data_pipeline", False):
             raise ValueError("BOS async_prefetch requires ready_data_pipeline=true")
-        from optimizations.bos_ready_stream import BosReadyDataStream
+        mode = data.bos_config.get("async_prefetch", {}).get("mode", "pfs_backed")
+        if mode == "pfs_backed":
+            from optimizations.opportunistic_bos import OptionalBosStream as BosReadyDataStream
+        elif mode == "fixed_quota":
+            from optimizations.bos_ready_stream import BosReadyDataStream
+        else:
+            raise ValueError(f"Unknown BOS async mode: {mode}")
         return BosReadyDataStream(data, sampler, training_cfg, logger, epoch=epoch,
                                   batch_offset=batch_offset, resume_state=resume_state,
                                   signature=sampler_signature(sampler))
@@ -566,6 +584,8 @@ def sampler_signature(sampler):
             ("seed", "world_size", "batch_size", "bucket_batch_sizes", "weights", "randomize_order_on_start", "max_repeat_per_epoch")}
     spec["bucket_counts"] = {key: len(value) for key, value in getattr(sampler, "bucket_indices", {}).items()}
     spec["steps_per_epoch"] = steps
+    if getattr(sampler, "optional_bos_policy", None) is not None:
+        spec["optional_bos_policy"] = sampler.optional_bos_policy
     if getattr(sampler, "bos_index_fingerprint", None) is not None:
         spec["bos_index_fingerprint"] = sampler.bos_index_fingerprint
     if getattr(sampler, "tar_locality_order", None) is not None:
@@ -1431,7 +1451,14 @@ def main():
         logger.info("dataset ready: records=%d buckets=%s", len(data.records), {key: len(value) for key, value in data.bucket_indices.items()})
     # Locality policy is restored below before constructing worker iterators.
     _sort_keys = getattr(getattr(data, "records", None), "read_keys", None)
-    batch_sampler = BucketBatchSampler(data.bucket_indices, cfg["training"]["batch_size_per_device"], weights=cfg["dataset"].get("bucket_sampling_weights"), bucket_batch_sizes=cfg["dataset"].get("bucket_batch_sizes"), seed=int(cfg.get("seed", 42)), rank=rank, world_size=dist.get_world_size(), randomize_order_on_start=True, drop_last=True, sort_keys_fn=_sort_keys)
+    sampler_kwargs = dict(batch_size=cfg["training"]["batch_size_per_device"], weights=cfg["dataset"].get("bucket_sampling_weights"), bucket_batch_sizes=cfg["dataset"].get("bucket_batch_sizes"), seed=int(cfg.get("seed", 42)), rank=rank, world_size=dist.get_world_size(), randomize_order_on_start=True, drop_last=True, sort_keys_fn=_sort_keys)
+    bos_options = getattr(data, "bos_config", {}).get("async_prefetch", {})
+    if bos_options.get("enabled", False) and bos_options.get("mode", "pfs_backed") == "pfs_backed":
+        from optimizations.opportunistic_bos import IndependentQuotaSampler
+        batch_sampler = IndependentQuotaSampler(data, int(cfg["training"]["max_epochs"]), **sampler_kwargs)
+        logger.info("PFS-backed optional BOS budget: %s", batch_sampler.optional_bos_policy)
+    else:
+        batch_sampler = BucketBatchSampler(data.bucket_indices, **sampler_kwargs)
     if getattr(data, "bos_config", None) is not None:
         batch_sampler.bos_index_fingerprint = data.index_fingerprint
     steps_per_epoch = len(batch_sampler)
@@ -1672,7 +1699,7 @@ def main():
     progress = tqdm(total=max_steps, initial=step, disable=rank != 0, dynamic_ncols=True, desc="🚂 stage_1")
     throughput_window = collections.deque()  # (时刻, 累计样本), 60s 滑动窗口算 samples/s
     lookahead = None  # 跨 step 预取缓存: ((batch, fetch_s, read_s), prepared_text), step 边界保持
-    while step < max_steps:
+    while step < max_steps and not getattr(data_stream, "quota_exhausted", False):
         next_step = step + 1
         if "training_profiler" in locals():
             training_profiler.begin_update(next_step)
@@ -1709,6 +1736,8 @@ def main():
             data_requests += 1
             pending_batch = None
             if batch is None:
+                if getattr(data_stream, "quota_exhausted", False):
+                    break
                 skipped_this_update += 1
                 consecutive_batch_skips += 1
                 if consecutive_batch_skips > max_consecutive_batch_skips:
@@ -1718,6 +1747,14 @@ def main():
             consecutive_batch_skips = 0
             window.append((batch, cursor))
             local_samples += len(batch["pixel_values"])
+
+        if getattr(data_stream, "quota_exhausted", False):
+            # The entire accumulation window is fetched before backward, so
+            # rollback needs no optimizer/micro-step surgery.
+            for unfinished, _ in reversed(window):
+                data_stream.defer_batch(unfinished)
+            set_lr(client_optimizer, ds_optimizer, step, cfg["training"])
+            break
 
         loss_scale = sample_loss_scale(local_samples, grad_accum, device)
         validation_due = (cfg["validation"].get("enabled", True) and
@@ -1933,6 +1970,28 @@ def main():
             if rank == 0:
                 prune_state_checkpoints(checkpoint_dir, int(cfg["training"].get("state_checkpoints_keep", 2)))
             dist.barrier()
+
+    if getattr(data_stream, "optional_bos", False):
+        # Save the real completed update and exact remaining quotas. Early end
+        # never pretends that unavailable BOS was trained or increments step.
+        from optimizations.ready_data_stream import gather_data_state
+        unconsumed = [lookahead[0][0]] if lookahead is not None and lookahead[0][0] is not None else []
+        engine.giga_data_cursor = gather_data_state(data_stream, pending_batch=pending_batch,
+                                                    unconsumed_batches=unconsumed)
+        stamp_data_origin(engine)
+        engine.save_checkpoint(str(checkpoint_dir), tag=f"step-{step}", client_state={
+            "step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,
+            "giga_semantic_metadata": _semantic_metadata(engine.module),
+        })
+        save_pure_weights(engine, output_dir, step)
+        summaries = [None] * dist.get_world_size()
+        dist.all_gather_object(summaries, data_stream.summary(pending_batch=pending_batch, unconsumed_batches=unconsumed))
+        if rank == 0:
+            summary_path = output_dir / f"optional_bos_step-{step}.json"
+            summary_path.write_text(json.dumps({"step": step, "planned_max_steps": max_steps,
+                "early_end": data_stream.quota_exhausted, "rank_quotas": summaries}, indent=2))
+            logger.info("Optional BOS finished at step=%d / planned=%d; quotas saved to %s", step, max_steps, summary_path)
+        dist.barrier()
 
     training_profiler.close()
     if tar_usage is not None:

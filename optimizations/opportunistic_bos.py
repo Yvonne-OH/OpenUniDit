@@ -1,0 +1,274 @@
+"""Finite independent PFS/BOS quotas. BOS is admitted only after CPU decode.
+
+All ranks agree on the lane using a readiness bit, never waiting for BOS I/O.
+When PFS is exhausted and BOS is not already ready, the planned budget ends
+short. Checkpoints retain the unconsumed BOS requests rather than filling them
+with repeated PFS samples.
+"""
+from collections import deque
+import copy
+import queue
+import random
+import threading
+import time
+
+import numpy as np
+import torch
+import torch.distributed as dist
+
+from data.samplers.bucket_sampler import BucketBatchSampler
+from optimizations.ready_data_stream import ReadyDataStream,ConsumptionCursor,REQUEST_KEY,_request_tag,TaggedDataError
+
+
+class DataQuotaExhausted(RuntimeError):
+    category='quota_exhausted'
+
+
+def is_optional(data):
+    cfg=getattr(data,'bos_config',{})
+    options=cfg.get('async_prefetch',{})
+    return bool(options.get('enabled',False)) and options.get('mode','pfs_backed')=='pfs_backed'
+
+
+def split_indices(data,mapping):
+    records=data.records
+    columnar=hasattr(records,'sources_table') and hasattr(records,'read_columns')
+    if columnar:
+        bos_source=np.asarray([str(name).startswith('bos:') for name in records.sources_table()],dtype=bool)
+    pfs,bos={},{}
+    for bucket,values in mapping.items():
+        local,remote=[],[]
+        for start in range(0,len(values),262144):
+            indices=np.asarray(values[start:start+262144],dtype=np.int64)
+            mask=bos_source[records.read_columns(indices)[0]] if columnar else np.asarray([
+                records[int(i)]['image_path'].startswith('bostar://') for i in indices],dtype=bool)
+            if (~mask).any():local.append(indices[~mask])
+            if mask.any():remote.append(indices[mask])
+        if local:pfs[bucket]=np.concatenate(local)
+        if remote:bos[bucket]=np.concatenate(remote)
+    return pfs,bos
+
+
+class UniqueBosSampler(BucketBatchSampler):
+    """Full global batches, without borrowing, wrapping or repeated indices."""
+    def _counts(self):
+        return {k:len(v)//(self._batch_size_for_bucket(k)*self.world_size)
+                for k,v in self.bucket_indices.items() if self._weight_value(k)>0}
+    def __len__(self):return sum(self._counts().values())
+    def __iter__(self):
+        seed=self.seed+self.epoch if self.randomize_order_on_start else self.seed
+        rng=random.Random(seed);pools={k:list(v) for k,v in self.bucket_indices.items()}
+        for pool in pools.values():rng.shuffle(pool)
+        if self.tar_locality_order is not None:
+            self._activate_tar_locality(pools,{k:0 for k in pools},seed)
+        order=[(k,j) for k,n in self._counts().items() for j in range(n)];rng.shuffle(order)
+        for offset,(key,j) in enumerate(order):
+            if offset<self.start_batch:continue
+            size=self._batch_size_for_bucket(key);start=(j*self.world_size+self.rank)*size
+            yield self._sort_batch(pools[key][start:start+size])
+
+
+class IndependentQuotaSampler:
+    """Training budget is the sum of two independent finite batch plans."""
+    def __init__(self,data,max_epochs,**kwargs):
+        pfs,bos=split_indices(data,data.bucket_indices)
+        if not pfs:raise ValueError('PFS-backed BOS requires a nonempty PFS dataset')
+        self.pfs=BucketBatchSampler(pfs,**kwargs)
+        self.bos=UniqueBosSampler(bos,**kwargs)
+        if not len(self.pfs):raise ValueError('PFS-backed BOS requires full PFS batches')
+        self.max_epochs=int(max_epochs)
+        self.optional_bos_policy={'version':1,'mode':'pfs_backed','max_epochs':self.max_epochs,
+                                  'pfs_batches':len(self.pfs),'bos_batches':len(self.bos),
+                                  'bos_tail_or_disabled_samples':sum(map(len,bos.values()))-sum(
+                                      n*self.bos._batch_size_for_bucket(k)*self.bos.world_size for k,n in self.bos._counts().items())}
+        self.bucket_indices=data.bucket_indices
+        for name in ('seed','rank','world_size','batch_size','bucket_batch_sizes','weights',
+                     'randomize_order_on_start','max_repeat_per_epoch','sort_keys_fn'):
+            setattr(self,name,getattr(self.pfs,name))
+        self.tar_locality_order=None
+        # PFS fallback candidates must never include an unready BOS image.
+        self.pfs_mode_indices=split_indices(data,getattr(data,'mode_bucket_indices',data.bucket_indices))[0]
+    def __len__(self):return len(self.pfs)+len(self.bos)
+    def set_start_batch(self,offset,epoch=0):self.start_batch=offset;self.epoch=epoch
+    def configure_tar_locality(self,policy,read_columns_fn=None):
+        if policy and (policy.get('activation_batch',0) or policy.get('activation_epoch',0)):
+            raise ValueError('PFS-backed BOS requires locality active from epoch zero; use a new data phase')
+        self.pfs.configure_tar_locality(policy,read_columns_fn)
+        self.bos.configure_tar_locality(policy,read_columns_fn)
+        self.tar_locality_order=self.pfs.tar_locality_order
+
+
+def _lane_state(state,offset,length,epochs,signature):
+    """Project the combined request ledger onto a lane; no prefetched work counts."""
+    if not length:return None,0
+    states={int(state['epoch']):state,**{int(s['epoch']):s for s in state.get('future_epochs',())}}
+    first=int(state['epoch']);result=[];remaining=0
+    for epoch in range(first,epochs):
+        saved=states.get(epoch,{'batch_offset':0,'consumed_ranges':[]})
+        intervals=[(0,int(saved['batch_offset'])),*saved.get('consumed_ranges',())]
+        consumed=[]
+        for start,end in intervals:
+            a,b=max(start,offset)-offset,min(end,offset+length)-offset
+            if b>a:consumed.append([a,b])
+        frontier=0;ranges=[]
+        for a,b in sorted(consumed):
+            if a<=frontier:frontier=max(frontier,b)
+            else:ranges.append([a,b])
+        c=ConsumptionCursor(epoch,length,frontier,ranges)
+        remaining+=length-frontier-sum(b-a for a,b in ranges)
+        result.append(c.state_dict())
+    while result and result[0]['batch_offset']==length:result.pop(0)
+    if not result:return None,0
+    return dict(result[0],version=2,stream_kind='ready_first',sampler_signature=signature,
+                epoch_length=length,future_epochs=result[1:]),remaining
+
+
+class OptionalBosStream(ReadyDataStream):
+    optional_bos=True
+    def __init__(self,data,sampler,training_cfg,logger,epoch=0,batch_offset=0,resume_state=None,
+                 signature=None,collate_fn=None):
+        self.data,self.sampler,self.training_cfg,self.logger=data,sampler,training_cfg,logger
+        self.signature=signature
+        state=resume_state or {'epoch':epoch,'batch_offset':batch_offset,'consumed_ranges':[]}
+        self.cursor=ConsumptionCursor(state['epoch'],len(sampler),state['batch_offset'],state.get('consumed_ranges',()))
+        self._future={int(s['epoch']):ConsumptionCursor(s['epoch'],len(sampler),s['batch_offset'],s.get('consumed_ranges',()))
+                      for s in state.get('future_epochs',())}
+        self.last_request=None;self.last_fetch_seconds=0.;self._warm_buffer=deque()
+        self.quota_exhausted=False;self._closed=False;self._stop=threading.Event()
+        self._bos_queue=queue.Queue(2);self._bos_pending=None;self._bos_error=None;self._bos_stream=None
+        self._bos_thread=None;self._pfs_stream=None
+        if collate_fn is None:
+            from data.lmdb_dataset import collate_image_batch
+            collate_fn=collate_image_batch
+        pstate,self._pfs_remaining=_lane_state(state,0,len(sampler.pfs),sampler.max_epochs,signature)
+        bstate,self._bos_remaining=_lane_state(state,len(sampler.pfs),len(sampler.bos),sampler.max_epochs,signature)
+        # Separate data objects: the background cache-only setting cannot alter PFS.
+        pfs_data=copy.copy(data);pfs_data.mode_bucket_indices=sampler.pfs_mode_indices
+        if self._pfs_remaining:
+            self._pfs_stream=ReadyDataStream(pfs_data,sampler.pfs,training_cfg,logger,
+                                            resume_state=pstate,signature=signature,collate_fn=collate_fn)
+        if self._bos_remaining:
+            try:
+                from optimizations.bos_ready_stream import BosReadyDataStream
+                bos_data=copy.copy(data);bos_data.bos_config=copy.deepcopy(data.bos_config)
+                bos_data.bos_config['concurrency_per_node']=int(bos_data.bos_config.get('async_prefetch',{}).get('download_concurrency_per_node',2))
+                if bos_data.bos_config['concurrency_per_node']<=0:raise ValueError('Invalid optional BOS download concurrency')
+                bcfg=dict(training_cfg,num_workers=1,dataloader_prefetch_factor=1,prefetch_factor=1)
+                self._bos_stream=BosReadyDataStream(bos_data,sampler.bos,bcfg,logger,
+                                                    resume_state=bstate,signature=signature,collate_fn=collate_fn)
+                self._bos_thread=threading.Thread(target=self._produce_bos,name='optional-bos-decode',daemon=True)
+                self._bos_thread.start()
+            except Exception as exc:
+                self._bos_error=type(exc).__name__
+                logger.warning('Optional BOS unavailable at startup (%s); PFS continues',self._bos_error)
+
+    def _produce_bos(self):
+        try:
+            for _ in range(self._bos_remaining):
+                if self._stop.is_set():break
+                batch=self._bos_stream.next_batch()
+                epoch,offset=_request_tag(batch)
+                batch[REQUEST_KEY]=(epoch,offset+len(self.sampler.pfs))
+                while not self._stop.is_set():
+                    try:self._bos_queue.put(batch,timeout=.1);break
+                    except queue.Full:pass
+        except Exception as exc:
+            if not self._stop.is_set():
+                self._bos_error=type(exc).__name__
+                self.logger.warning('Optional BOS disabled after background failure (%s); PFS continues',self._bos_error)
+
+    def _consume(self,batch):
+        epoch,offset=_request_tag(batch)
+        if epoch<self.cursor.epoch or epoch>=self.sampler.max_epochs:
+            raise ValueError('Optional data request outside finite epoch budget')
+        for e in range(self.cursor.epoch+1,epoch+1):
+            self._future.setdefault(e,ConsumptionCursor(e,len(self.sampler)))
+        cursor=self.cursor if epoch==self.cursor.epoch else self._future[epoch]
+        cursor.consume(offset);self.last_request=(epoch,offset)
+        if offset<len(self.sampler.pfs):self._pfs_remaining-=1
+        else:self._bos_remaining-=1
+        if min(self._pfs_remaining,self._bos_remaining)<0:raise ValueError('Optional data quota exceeded')
+        return batch
+
+    def defer_batch(self,batch):
+        epoch,offset=_request_tag(batch)
+        cursor=self.cursor if epoch==self.cursor.epoch else self._future[epoch]
+        cursor.unconsume(offset)
+        if offset<len(self.sampler.pfs):self._pfs_remaining+=1
+        else:self._bos_remaining+=1
+        self._warm_buffer.appendleft(batch)
+
+    def _selection(self,ready,pfs_done):
+        flags=[int(ready),int(pfs_done)]
+        if dist.is_initialized():
+            device=torch.device('cuda',torch.cuda.current_device()) if dist.get_backend()=='nccl' else torch.device('cpu')
+            tensor=torch.tensor(flags,device=device,dtype=torch.int32)
+            dist.all_reduce(tensor,op=dist.ReduceOp.MIN)
+            flags=tensor.tolist()
+        return bool(flags[0]),bool(flags[1])
+
+    def next_batch(self):
+        if self._warm_buffer:return self._consume(self._warm_buffer.popleft())
+        if self._bos_pending is None:
+            try:self._bos_pending=self._bos_queue.get_nowait()
+            except queue.Empty:pass
+        planned_pfs=len(self.sampler.pfs)*self.sampler.max_epochs
+        planned_bos=len(self.sampler.bos)*self.sampler.max_epochs
+        consumed=planned_pfs+planned_bos-self._pfs_remaining-self._bos_remaining
+        bos_consumed=planned_bos-self._bos_remaining
+        target=((consumed+1)*planned_bos)//(planned_pfs+planned_bos)
+        # PFS has priority until the planned BOS share earns a slot. Missed BOS
+        # slots accumulate credit, but never make the PFS lane wait.
+        eligible=self._pfs_remaining==0 or bos_consumed<target
+        bos_ready,pfs_done=self._selection(eligible and self._bos_pending is not None,self._pfs_remaining==0)
+        # Global lane agreement keeps PFS counts aligned even when one rank's
+        # BOS connection is dead. The readiness collective does no BOS work.
+        if bos_ready:
+            batch=self._bos_pending;self._bos_pending=None
+            return self._consume(batch)
+        if pfs_done:
+            raise DataQuotaExhausted('PFS quota exhausted; remaining BOS not ready')
+        if not self._pfs_remaining:
+            raise RuntimeError('PFS quotas differ across ranks; exact resume required')
+        try:batch=self._pfs_stream.next_batch()
+        except Exception as exc:
+            raise TaggedDataError((self.cursor.epoch,0),{'category':'executor_bug',
+                                  'message':f'PFS backing stream failed ({type(exc).__name__})'}) from None
+        return self._consume(batch)
+
+    def wait_ready(self,min_batches,timeout_seconds):
+        # Startup never waits for BOS, even if every endpoint is blackholed.
+        if self._pfs_stream is None:
+            return {'ready':True,'ready_batches':0,'target_batches':0,'bos_waited':False}
+        return dict(self._pfs_stream.wait_ready(min_batches,timeout_seconds),bos_waited=False)
+
+    def state_dict(self,pending_batch=False,unconsumed_batches=()):
+        state=super().state_dict(pending_batch,unconsumed_batches)
+        state['optional_bos']={'policy':self.sampler.optional_bos_policy,'background_failure':self._bos_error,
+                               'early_end':self.quota_exhausted}
+        return state
+
+    def metrics(self):
+        return {'data/bos_optional_remaining_rank0':float(self._bos_remaining),
+                'data/pfs_remaining_rank0':float(self._pfs_remaining),
+                'data/bos_optional_ready_batches_rank0':float(self._bos_queue.qsize()+bool(self._bos_pending)),
+                'data/bos_optional_failed_rank0':float(self._bos_error is not None)}
+
+    def summary(self,pending_batch=None,unconsumed_batches=()):
+        state=self.state_dict(pending_batch,unconsumed_batches)
+        _,pfs_left=_lane_state(state,0,len(self.sampler.pfs),self.sampler.max_epochs,self.signature)
+        _,bos_left=_lane_state(state,len(self.sampler.pfs),len(self.sampler.bos),self.sampler.max_epochs,self.signature)
+        return dict(planned_pfs_batches=len(self.sampler.pfs)*self.sampler.max_epochs,
+                    planned_bos_batches=len(self.sampler.bos)*self.sampler.max_epochs,
+                    unconsumed_pfs_batches=pfs_left,unconsumed_bos_batches=bos_left,
+                    bos_failure=self._bos_error,ended_early=self.quota_exhausted)
+
+    def restart(self):
+        raise RuntimeError('Optional stream requires checkpoint restart, not cursor guessing')
+
+    def close(self):
+        if self._closed:return
+        self._closed=True;self._stop.set()
+        if self._bos_stream is not None:self._bos_stream.close()
+        if self._bos_thread is not None:self._bos_thread.join(timeout=3)
+        if self._pfs_stream is not None:self._pfs_stream.close()

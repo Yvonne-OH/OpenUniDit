@@ -28,6 +28,8 @@ def sampler_signature(sampler):
          "randomize_order_on_start", "max_repeat_per_epoch")}
     spec["bucket_counts"] = {key: len(value) for key, value in getattr(sampler, "bucket_indices", {}).items()}
     spec["steps_per_epoch"] = steps
+    if getattr(sampler, "optional_bos_policy", None) is not None:
+        spec["optional_bos_policy"] = sampler.optional_bos_policy
     if getattr(sampler, "tar_locality_order", None) is not None:
         spec["tar_locality_order"] = sampler.tar_locality_order
     return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()

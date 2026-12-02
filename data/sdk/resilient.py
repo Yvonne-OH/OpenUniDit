@@ -25,6 +25,11 @@ def validate_runtime(cfg):
     if not isinstance(options, dict) or type(options.get('enabled', False)) is not bool:
         raise ValueError('BOS async_prefetch.enabled must be bool')
     if options.get('enabled', False):
+        if options.get('mode','pfs_backed') not in ('pfs_backed','fixed_quota'):
+            raise ValueError('Invalid BOS async_prefetch.mode')
+        concurrency=options.get('download_concurrency_per_node',2)
+        if type(concurrency) is not int or concurrency<=0:
+            raise ValueError('Invalid BOS optional download concurrency')
         for key, default in [('lookahead_batches',128), ('ready_queue_batches',4),
                              ('max_pfs_streak',8), ('max_download_rounds',3)]:
             if type(options.get(key,default)) is not int or options.get(key,default) <= 0:
