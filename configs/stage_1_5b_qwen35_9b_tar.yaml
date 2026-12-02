@@ -195,7 +195,7 @@ dataset:
   # Immutable manifests are prepared once; enable only in a new data run/cursor.
   # Sources enter the existing bucket pool by sample count, not a fixed BOS percentage.
   bos_dataset:
-    enabled: true
+    enabled: false
     credentials_file: /home/jovyan/pfs/users/zhanqian.wu/.private_aihc/center_bos_public_20261201.json
     connection:
       endpoint: https://bj.bcebos.com
@@ -236,6 +236,7 @@ dataset:
       # 2026-12-02: PFS+BOS planned upper bound; unavailable BOS never blocks PFS.
       # PFS exhausted + no decoded BOS ready => save remaining quotas and finish early.
       mode: pfs_backed
+      node_shared_cache: true  # 2026-12-03: node-scoped cache; BOS remains disabled
       download_concurrency_per_node: 2
       lookahead_batches: 128
       ready_queue_batches: 4

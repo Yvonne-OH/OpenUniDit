@@ -70,6 +70,10 @@ class BlockPrefetcher:
         self.root = Path(runtime['cache_dir'])
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.limit = int(runtime['cache_bytes'])
+        self.node_cache = None
+        if runtime.get('node_cache_dir'):
+            from .node_cache import NodeCache
+            self.node_cache = NodeCache(runtime)
         self.blocks = {}  # key -> spec, refs, ready, attempts, not_before
         self.requests = {}  # original (epoch, batch) -> referenced block keys
         self.active = None
@@ -115,6 +119,9 @@ class BlockPrefetcher:
         used = sum(row['spec']['block_size'] for row in self.blocks.values())
         if used+extra > self.limit:
             return False
+        if self.node_cache is not None:
+            if not self.node_cache.reserve(self.root,{k:s['block_size'] for k,s in unique.items()}):
+                return False
         self.requests[tag] = tuple(unique)
         for key, spec in unique.items():
             if key not in self.blocks:
@@ -134,7 +141,8 @@ class BlockPrefetcher:
             if row['refs'] == 0:
                 if not row['ready'] or self.active == key:
                     raise PrefetchFailure('Cannot release an unfinished BOS block')
-                (self.root/(key+'.block')).unlink(missing_ok=True)
+                if self.node_cache is not None:self.node_cache.release(self.root,[key])
+                else:(self.root/(key+'.block')).unlink(missing_ok=True)
                 del self.blocks[key]
                 self.stats['evicted_blocks'] += 1
 
@@ -243,7 +251,8 @@ class ReadyDispatcher:
             self.stats['ready_blocks'] = sum(row['ready'] for row in self.prefetcher.blocks.values())
             for tag, _, specs in pending:
                 if specs:
-                    self.prefetcher.admit(tag,specs)
+                    admitted = self.prefetcher.admit(tag,specs)
+                    if not admitted and self.prefetcher.node_cache is not None:break
             pfs = next((i for i,(_,_,specs) in enumerate(pending) if not specs),None)
             bos = next((i for i,(tag,_,specs) in enumerate(pending) if specs and self.prefetcher.ready(tag)),None)
             chosen = bos if bos is not None and (pfs is None or streak >= self.options.get('max_pfs_streak',8)) else pfs

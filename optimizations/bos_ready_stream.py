@@ -130,6 +130,10 @@ class BosReadyDataStream(ReadyDataStream):
         runtime = dict(self._original_runtime,cache_dir=str(self._cache),admission_dir=str(base),
                        cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30))//local_world,
                        cache_only=True)
+        if self.options.get('node_shared_cache', False):
+            runtime.update(node_cache_dir=str(base/'shared-v1'),
+                           node_cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30)),
+                           cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30)))
         self.data.bos_config = runtime
         # Fork decoder workers BEFORE starting any dispatcher thread/download
         # process. Their workers only receive READY requests through this queue.

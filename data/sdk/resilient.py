@@ -198,7 +198,11 @@ def _read_block(reader, spec, cfg, deadline, on_retry=None):
 
 
 def read_sample(spec,deadline=float('inf')):
-    cfg=spec['runtime'];root=_root(cfg)
+    cfg=spec['runtime']
+    if cfg.get('node_cache_dir') and not cfg.get('cache_only', False):
+        from .node_cache import NodeCache
+        return NodeCache(cfg).read_and_pin(spec, min(deadline,time.monotonic()+cfg.get('retry_budget_seconds',40)))
+    root=_root(cfg)
     deadline=min(deadline,time.monotonic()+cfg.get('retry_budget_seconds',40))
     if spec['block_size']<=0 or spec['block_size']>MAX_BLOCK_BYTES:
         raise ValueError('Invalid BOS block')
