@@ -20,6 +20,15 @@ from data.samplers.bucket_sampler import BucketBatchSampler
 from optimizations.ready_data_stream import ReadyDataStream,ConsumptionCursor,REQUEST_KEY,_request_tag,TaggedDataError
 
 
+def safe_bos_failure(exc):
+    # PrefetchFailure messages are created locally from sanitized worker codes
+    # and cache limits. Never serialize arbitrary SDK exception text.
+    from data.sdk.async_cache import PrefetchFailure
+    if isinstance(exc, PrefetchFailure):
+        return f"PrefetchFailure: {str(exc)[:512]}"
+    return type(exc).__name__
+
+
 class DataQuotaExhausted(RuntimeError):
     category='quota_exhausted'
 
@@ -159,7 +168,7 @@ class OptionalBosStream(ReadyDataStream):
                 self._bos_thread=threading.Thread(target=self._produce_bos,name='optional-bos-decode',daemon=True)
                 self._bos_thread.start()
             except Exception as exc:
-                self._bos_error=type(exc).__name__
+                self._bos_error=safe_bos_failure(exc)
                 logger.warning('Optional BOS unavailable at startup (%s); PFS continues',self._bos_error)
 
     def _produce_bos(self):
@@ -174,7 +183,7 @@ class OptionalBosStream(ReadyDataStream):
                     except queue.Full:pass
         except Exception as exc:
             if not self._stop.is_set():
-                self._bos_error=type(exc).__name__
+                self._bos_error=safe_bos_failure(exc)
                 self.logger.warning('Optional BOS disabled after background failure (%s); PFS continues',self._bos_error)
 
     def _consume(self,batch):

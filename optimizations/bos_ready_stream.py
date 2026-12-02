@@ -137,7 +137,7 @@ class BosReadyDataStream(ReadyDataStream):
         snapshot = ConsumptionCursor(self.cursor.epoch,len(self.sampler),self.cursor.frontier,
                                      [pair[:] for pair in self.cursor.ranges])
         requests = _TaggedSampler(self.sampler,snapshot)
-        prefetcher = BlockPrefetcher(runtime,self.options)
+        prefetcher = BlockPrefetcher(runtime,dict(self.options,mode=self.options.get('mode','pfs_backed')))
         self._dispatcher = ReadyDispatcher(requests,self.data.bos_prefetch_specs,self._jobs,prefetcher,self.options,workers)
         self.iterator = _ReleasedIterator(self,raw)
         self._dispatcher.start()

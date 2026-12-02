@@ -156,11 +156,24 @@ class BlockPrefetcher:
                 self.stats['downloaded_blocks'] += 1
                 self.stats['completed_block_bytes'] += row['spec']['block_size']
             else:
-                transient = code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'CachePublishFailed'} or status in {408,429,500,502,503,504}
-                if not transient or row['attempts'] >= int(self.options.get('max_download_rounds', 3)):
+                transient = code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'CachePublishFailed', 'TimeoutError'} or status in {408,429,500,502,503,504}
+                exhausted = row['attempts'] >= int(self.options.get('max_download_rounds', 3))
+                optional = self.options.get('mode') == 'pfs_backed'
+                if not transient or (exhausted and not optional):
                     raise PrefetchFailure(f'BOS background download failed: code={code}, status={status}; quota retained')
-                row['not_before'] = now+float(self.options.get('retry_cooldown_seconds', 2))
+                cooldown = float(self.options.get('retry_cooldown_seconds', 2))
+                if exhausted:
+                    # Optional BOS must not be permanently disabled by a busy
+                    # node admission semaphore or a temporary network outage.
+                    # Retain the request and cache reservation; PFS keeps running.
+                    cooldown = max(30., cooldown)
+                    row['attempts'] = 0
+                    self.stats['cooldown_rounds'] += 1
+                row['not_before'] = now+cooldown
                 self.stats['retry_rounds'] += 1
+                from .resilient import _event
+                _event(self.root, 'prefetch_retry', code=code, status=status,
+                       cooldown_seconds=cooldown, exhausted=exhausted)
             self.active = None
         for key, row in self.blocks.items():
             if not row['ready'] and row['not_before'] <= now:
