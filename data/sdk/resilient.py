@@ -16,6 +16,7 @@ import stat
 import time
 
 from .bos import BosConfig, BosReader, BosReadError
+from .limits import MAX_BLOCK_BYTES, MAX_REQUEST_BYTES
 
 _READERS = OrderedDict()
 
@@ -175,10 +176,31 @@ def block_key(spec):
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
+def _read_block(reader, spec, cfg, deadline, on_retry=None):
+    """Large individual images use multiple bounded GETs under one deadline."""
+    size = spec['block_size']
+    if not 0 < size <= MAX_BLOCK_BYTES:
+        raise ValueError('Invalid BOS block size')
+    limit = min(MAX_REQUEST_BYTES, cfg.get('connection', {}).get(
+        'max_range_bytes', MAX_REQUEST_BYTES))
+    if limit <= 0:
+        raise ValueError('Invalid BOS request limit')
+    chunks = []
+    for offset in range(0, size, limit):
+        count = min(limit, size - offset)
+        chunk = retry_read(lambda: reader.read_range(spec['bucket'], spec['key'],
+                            spec['block_offset'] + offset, count),
+                           cfg, deadline, on_retry=on_retry)
+        if len(chunk) != count:
+            raise BosReadError('ShortBlockRange')
+        chunks.append(chunk)
+    return chunks[0] if len(chunks) == 1 else b''.join(chunks)
+
+
 def read_sample(spec,deadline=float('inf')):
     cfg=spec['runtime'];root=_root(cfg)
     deadline=min(deadline,time.monotonic()+cfg.get('retry_budget_seconds',40))
-    if spec['block_size']<=0 or spec['block_size']>64*2**20:
+    if spec['block_size']<=0 or spec['block_size']>MAX_BLOCK_BYTES:
         raise ValueError('Invalid BOS block')
     key=block_key(spec);path=root/(key+'.block')
     # Bounded striped locks avoid one lock inode per sample or shard.
@@ -199,8 +221,8 @@ def read_sample(spec,deadline=float('inf')):
         with _lease(admission_root,'download',cfg.get('concurrency_per_node',8),deadline):
             reader=_reader(cfg)
             try:
-                blob=retry_read(lambda:reader.read_range(spec['bucket'],spec['key'],spec['block_offset'],spec['block_size']),
-                                cfg,deadline,on_retry=lambda **kw:_event(root,'retry',**kw))
+                blob=_read_block(reader,spec,cfg,deadline,
+                                 on_retry=lambda **kw:_event(root,'retry',**kw))
             except Exception as exc:
                 _event(root,'read_failed',error_type=type(exc).__name__,code=getattr(exc,'code',None),status=getattr(exc,'status_code',None))
                 raise

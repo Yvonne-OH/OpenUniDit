@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from data.datasets.tar_database import TarParquetDataset
+from data.sdk.limits import MAX_IMAGE_BYTES
 
 
 def enabled(cfg):
@@ -76,8 +77,11 @@ def build_rows(sources, block_samples=128, block_bytes=16*2**20):
             for row in sorted(shard_rows(shard), key=lambda r: r['off']):
                 if block and (len(block) >= block_samples or row['off']+row['size']-block[0]['off'] > block_bytes):
                     blocks.append(block); block=[]
-                if row['off'] < 0 or row['size'] <= 0 or row['size'] > 64*2**20:
-                    raise ValueError('Invalid BOS image range')
+                if (row['off'] < 0 or row['size'] <= 0 or row['size'] > MAX_IMAGE_BYTES
+                        or ('tar_size' in shard and row['off'] + row['size'] > shard['tar_size'])):
+                    raise ValueError(f'Invalid BOS image range source={name} key={key} '
+                                     f'offset={row["off"]} size={row["size"]} '
+                                     f'tar_size={shard.get("tar_size")} limit={MAX_IMAGE_BYTES}')
                 block.append(row)
             if block: blocks.append(block)
             for block in blocks:

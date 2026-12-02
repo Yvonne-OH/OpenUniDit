@@ -280,15 +280,20 @@ def _loud_phase(rank, logger, title, hint="", every_s=60):
     thread = threading.Thread(target=heartbeat, daemon=True)
     if rank == 0:
         thread.start()
+    succeeded = False
     try:
         yield
+        succeeded = True
     finally:
         stop.set()
         elapsed = time.time() - start
-        logger.info("%s 完成, 耗时 %.0f 秒", title, elapsed)
+        status = "完成" if succeeded else "失败"
+        log = logger.info if succeeded else logger.error
+        log("%s %s, 耗时 %.0f 秒", title, status, elapsed)
         if rank == 0:
             thread.join(timeout=5)
-            _blue_print(f"✅ {title} 完成, 耗时 {elapsed / 60:.1f} 分钟")
+            icon = "✅" if succeeded else "❌"
+            _blue_print(f"{icon} {title} {status}, 耗时 {elapsed / 60:.1f} 分钟")
 
 
 def parse_muon_lr(value, base_lr):
