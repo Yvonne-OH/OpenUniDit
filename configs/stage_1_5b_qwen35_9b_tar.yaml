@@ -86,8 +86,8 @@ dataset:
   edit_training_enabled: false
   database_path: /home/jovyan/pfs/data/public/image_data
   image_sources:
-    - 4KLSDB
-    - Aesthetic-4K
+    # - 4KLSDB  # 2026-12-01 removed from training
+    # - Aesthetic-4K  # 2026-12-01 removed from training
     - HumanCaption-10M
     - LAION_Aesthetics_1024
     - Poster100K
@@ -139,16 +139,17 @@ dataset:
     - aes575_part003  # 2026-11-27
     - aes575_part004  # 2026-11-27
     - aes575_part005  # 2026-11-27
+    - QwenImage21-Qwen35-9B-1M-reverse  # 2026-11-29
     - WallpaperCrawl  # 2026-12-01
   t2i_edit_database_path: /home/jovyan/pfs/data/public/image_data
   t2i_edit_sources_t2i_mode:
-    - HQ-Edit
-    - GPT-UltraEdit
-    - GPT-HQEdit
-    - pico-banana-400k
-    - GPT-OmniEdit  # 2026-11-28 传输完成 (tar/idx/meta/parquet_t2i 各 4197)
-    - CrispEdit  # 2026-11-27 传输完成 (tar/idx/meta/parquet_t2i 各 4535)
-    - SEED-Data-Edit  # 2026-11-28 传输完成 (tar/idx/meta/parquet_t2i 各 1762)
+    # - HQ-Edit  # 2026-12-01 removed from training
+    # - GPT-UltraEdit  # 2026-12-01 removed from training
+    # - GPT-HQEdit  # 2026-12-01 removed from training
+    # - pico-banana-400k  # 2026-12-01 removed from training
+    # - GPT-OmniEdit  # 2026-11-28 传输完成 (tar/idx/meta/parquet_t2i 各 4197); 2026-12-01 removed from training
+    # - CrispEdit  # 2026-11-27 传输完成 (tar/idx/meta/parquet_t2i 各 4535); 2026-12-01 removed from training
+    # - SEED-Data-Edit  # 2026-11-28 传输完成 (tar/idx/meta/parquet_t2i 各 1762); 2026-12-01 removed from training
 
   # 离线合成的多语言文本数据 (caption/caption_zh/caption_native)
   synthetic_text_dataset:
@@ -158,13 +159,43 @@ dataset:
     sources:
       - synthetic_text_qwen35_9b_5m_20261127_curriculum_multilang_v3  # 2026-12-01
 
+  giga_dataset:
+    database_path: /home/jovyan/pfs/data/public/image_data/giga_pipeline
+    caption_mode: long_and_short
+    # 2026-12-01 新增: Taisu/part-00000, cap9b part-00001~00003,
+    # seedance_reference_images/part-00000, spider/part-00001, vendor_tuoshu/part-00001
+    sources:
+      - Taisu/part-00000  # 2026-12-01
+      - cap9b_20261121_production_v1/part-00000
+      - cap9b_20261121_production_v1/part-00001  # 2026-12-01
+      - cap9b_20261121_production_v1/part-00002  # 2026-12-01
+      - cap9b_20261121_production_v1/part-00003  # 2026-12-01
+      - cap9b_20261121_production_v1/part-00004
+      - cap9b_20261121_production_v1/part-00005
+      - cap9b_20261121_production_v1/part-00006
+      - cap9b_20261121_production_v1/part-00007
+      - cap9b_20261121_production_v1/part-00008
+      - delta_frames/part-00000
+      - seedance_reference_images/part-00000  # 2026-12-01
+      - seedance_reference_images/part-00001
+      - spider/part-00000
+      - spider/part-00001  # 2026-12-01
+      - vendor_tuoshu/part-00000
+      - vendor_tuoshu/part-00001  # 2026-12-01
+      # 2026-12-01 后续候选，本轮不启用；启用前需完成长短 caption 统一预处理及完整性核验。
+      # - vendor_tuoshu/part-00002  # 2026-12-01 新增迁移目录，待启用
+      # 迁移进度快照（用户提供，北京时间 2026-12-01 20:45:29 容量保护停止）：
+      # delta_frames 182/182；spider 824/824；seedance_reference_images 668/756；vendor_tuoshu 1229/5324。
+      # PFS 停止时已用 94.996 TiB；20:59 复查约 95.02 TiB，待释放空间后续传。
+      # 其余来源仍沿用上方已启用的 part，不重复添加；该快照不表示所有分片已完成训练预处理。
+
   # 明确到 part；训练只读取各 part/parquet_train/ 中离线统一后的长短 caption。
   # 增量迁移后先运行 tools/prepare_giga_dataset.py，再重启训练刷新索引。
   # 2026-12-01: optional PFS + BOS mixed samples; disabled leaves the original path unchanged.
   # Immutable manifests are prepared once; enable only in a new data run/cursor.
   # Sources enter the existing bucket pool by sample count, not a fixed BOS percentage.
   bos_dataset:
-    enabled: false
+    enabled: true
     credentials_file: /home/jovyan/pfs/users/zhanqian.wu/.private_aihc/center_bos_public_20261201.json
     connection:
       endpoint: https://bj.bcebos.com
@@ -201,7 +232,7 @@ dataset:
     # 2026-12-02: independent BOS downloads; original finite batch quotas/cursor.
     # Enable together with bos_dataset.enabled; requires ready_data_pipeline=true.
     async_prefetch:
-      enabled: false
+      enabled: true
       # 2026-12-02: PFS+BOS planned upper bound; unavailable BOS never blocks PFS.
       # PFS exhausted + no decoded BOS ready => save remaining quotas and finish early.
       mode: pfs_backed
@@ -211,30 +242,6 @@ dataset:
       max_pfs_streak: 8
       max_download_rounds: 3
       retry_cooldown_seconds: 2
-
-  giga_dataset:
-    database_path: /home/jovyan/pfs/data/public/image_data/giga_pipeline
-    caption_mode: long_and_short
-    # 2026-12-01 新增: Taisu/part-00000, cap9b part-00001~00003,
-    # seedance_reference_images/part-00000, spider/part-00001, vendor_tuoshu/part-00001
-    sources:
-      - Taisu/part-00000  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00000
-      - cap9b_20261121_production_v1/part-00001  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00002  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00003  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00004
-      - cap9b_20261121_production_v1/part-00005
-      - cap9b_20261121_production_v1/part-00006
-      - cap9b_20261121_production_v1/part-00007
-      - cap9b_20261121_production_v1/part-00008
-      - delta_frames/part-00000
-      - seedance_reference_images/part-00000  # 2026-12-01
-      - seedance_reference_images/part-00001
-      - spider/part-00000
-      - spider/part-00001  # 2026-12-01
-      - vendor_tuoshu/part-00000
-      - vendor_tuoshu/part-00001  # 2026-12-01
 
   contract: "[B,C,T,H,W]"
   num_frames: 1
@@ -346,7 +353,7 @@ training:
     betas: [0.9, 0.95]
     epsilon: 1.0e-8
     weight_decay: 0.005
-  learning_rate: 1.0e-4
+  learning_rate: 8.0e-5
   min_learning_rate: 5.0e-5  # cosine 终点；warmup 仍从 0 升至峰值
   weight_decay: 0.005
   lr_scheduler: cosine
@@ -366,7 +373,7 @@ logging:
   swanlab:
     new_run_on_restart: false  # 复用 output_dir/swanlab/run.json 里的 run id (lucas-oh/giga-exp-image/940f441222bd4196955f)
     enabled: true
-    api_key: null  # 由启动环境提供 SWANLAB_API_KEY
+    api_key: null  # Supply SWANLAB_API_KEY through the environment
     project: giga-exp-image
     name: giga_exp_image_stage_1_5b_qwen35_9b_tar_giga_dataset_20261201
   wandb:
