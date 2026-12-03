@@ -14,7 +14,11 @@ import subprocess
 import sys
 import time
 
-from .resilient import _event, _lease, _root, block_key
+from .resilient import _event, _root, block_key
+
+
+_CACHE_IDLE_SECONDS = 30.
+_CACHE_SWEEP_SECONDS = 10.
 
 
 def job_cache_root(base, budget, concurrency):
@@ -122,6 +126,36 @@ def _live_owner(owner):
     return False
 
 
+def _reclaim_cache(root, *, idle_seconds):
+    from .node_cache import NodeCache
+
+    shared = root / 'shared-v1'
+    if not shared.is_dir():
+        return
+    try:
+        cache = NodeCache({'node_cache_dir': str(shared), 'node_cache_bytes': 0})
+        cache.reclaim_unused(idle_seconds=idle_seconds)
+    except TimeoutError:
+        pass  # Retry on the next sweep if downloads are using the ledger.
+    except (OSError, ValueError) as exc:
+        _event(root, 'node_cache_reclaim_error', error=type(exc).__name__)
+
+
+def _reclaim_stopped_caches(root):
+    for previous in root.parent.glob('node-download-*'):
+        if previous == root or previous.is_symlink():
+            continue
+        try:
+            with (previous / 'scheduler.lock').open('rb') as marker:
+                fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not any(_live_owner(owner) for owner in previous.glob('async-rank*')):
+                    _reclaim_cache(previous, idle_seconds=0.)
+        except (FileNotFoundError, BlockingIOError):
+            continue
+        except OSError as exc:
+            _event(root, 'node_cache_reclaim_error', error=type(exc).__name__)
+
+
 def _serve(root, concurrency):
     from .async_cache import DownloadProcess
     workers = [DownloadProcess() for _ in range(concurrency)]
@@ -132,9 +166,11 @@ def _serve(root, concurrency):
     peak_active = 0
     idle_since = time.monotonic()
     next_heartbeat = 0.
+    next_cache_sweep = idle_since + _CACHE_SWEEP_SECONDS
     heartbeat = root / 'scheduler-heartbeat'
     _event(root, 'node_scheduler_started', concurrency=concurrency)
     try:
+        _reclaim_stopped_caches(root)
         while True:
             now = time.monotonic()
             if now >= next_heartbeat:
@@ -218,20 +254,11 @@ def _serve(root, concurrency):
                 _event(root, 'node_scheduler_peak', active=peak_active, capacity=concurrency)
             if owners:
                 idle_since = now
+                if now >= next_cache_sweep:
+                    _reclaim_cache(root, idle_seconds=_CACHE_IDLE_SECONDS)
+                    next_cache_sweep = now + _CACHE_SWEEP_SECONDS
             elif now - idle_since > 5.:
-                shared = root / 'shared-v1'
-                if shared.is_dir():
-                    from .node_cache import NodeCache
-                    try:
-                        with _lease(shared, 'ledger', 1, time.monotonic()+.2):
-                            # No admitted readers can join while the ledger is held.
-                            cache = NodeCache({'node_cache_dir': str(shared), 'node_cache_bytes': 0})
-                            if not cache._claims():
-                                for block in shared.glob('*.block'):
-                                    if block.stat().st_nlink == 1:
-                                        block.unlink()
-                    except TimeoutError:
-                        pass  # A new training client owns the cache now.
+                _reclaim_cache(root, idle_seconds=0.)
                 return
             time.sleep(.02 if active or owners else .2)
     finally:

@@ -1,5 +1,6 @@
 """Node-scoped BOS reservations, deduplicated downloads and pinned rank views."""
 import json,os,time,uuid,fcntl
+import re
 from pathlib import Path
 from .bos import BosReadError
 from .resilient import _root,_lease,_reader,_read_block,_slice,_event,block_key
@@ -26,8 +27,8 @@ class NodeCache:
                     except FileNotFoundError:
                         pass  # A rank may close while another inspects its lease.
                 else:
-                    # A terminal owner cannot hold live pins. Reclaim only its
-                    # hard links; shared payload remains until normal eviction.
+                    # A terminal owner cannot hold live pins. Drop its hard
+                    # links so the shared payload is eligible for reclamation.
                     for pin in owner.glob('*.block'):pin.unlink(missing_ok=True)
                     (owner/'node-reservations.json').unlink(missing_ok=True)
             finally:os.close(fd)
@@ -55,6 +56,45 @@ class NodeCache:
                 (Path(owner)/(key+'.block')).unlink(missing_ok=True)
                 values.pop(key,None)
             self._write(owner,values)
+
+    def reclaim_unused(self, *, idle_seconds):
+        """Reclaim disposable payloads under the same lock as reserve and pin."""
+        removed = 0
+        reclaimed_bytes = 0
+        with _lease(self.root, 'ledger', 1, time.monotonic() + .05):
+            reserved = {key for entries in self._claims().values() for key in entries}
+            cutoff = time.time() - idle_seconds if idle_seconds else float('inf')
+            for block in self.root.glob('*.block'):
+                if block.stem in reserved:
+                    continue
+                stat = block.stat()
+                # A hard link being added or removed updates ctime. Use it as
+                # the last-use time without an extra write on the decode path.
+                if stat.st_nlink == 1 and stat.st_ctime <= cutoff:
+                    block.unlink()
+                    removed += 1
+                    reclaimed_bytes += stat.st_size
+
+            for staged in self.root.glob('*.tmp-*'):
+                match = re.fullmatch(r'[0-9a-f]{64}\.tmp-([1-9][0-9]{0,9})', staged.name)
+                if match is None:
+                    continue
+                try:
+                    os.kill(int(match[1]), 0)
+                except ProcessLookupError:
+                    try:
+                        stat = staged.stat()
+                        if stat.st_ctime <= cutoff:
+                            staged.unlink()
+                            removed += 1
+                            reclaimed_bytes += stat.st_size
+                    except FileNotFoundError:
+                        pass  # The worker may have exited after cleaning up.
+                except (PermissionError, OverflowError):
+                    continue
+        if removed:
+            _event(self.root, 'node_cache_reclaimed', files=removed, bytes=reclaimed_bytes)
+
     def _pin(self,path,owner):
         dest=Path(owner)/path.name
         try:os.link(path,dest)
