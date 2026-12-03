@@ -1,6 +1,7 @@
 """Per-rank data and slow-step telemetry without extra synchronization."""
 from contextlib import contextmanager
 import json
+import os
 import time
 
 
@@ -45,19 +46,94 @@ def buffer_state(stream):
     }
 
 
+def data_console_color(stream):
+    """Use the launcher's terminal detection when the worker runs behind tee."""
+    setting = os.environ.get('GIGA_DATA_COLOR', 'auto').lower()
+    if 'NO_COLOR' in os.environ or setting == 'never':
+        return False
+    return setting == 'always' or (stream.isatty() and os.environ.get('TERM') != 'dumb')
+
+
+def _format_value(value, spec):
+    return '—' if value is None else format(value, spec)
+
+
+def _meter(used, capacity, width=6):
+    if used is None or capacity is None or capacity <= 0:
+        return '—'
+    filled = min(width, max(0, round(width * used / capacity)))
+    return f"{'█' * filled}{'░' * (width - filled)} {used}/{capacity}"
+
+
+def format_data_panel(state, *, color=False):
+    """Render one rank's update. Keep consumed bytes separate from cache fill."""
+    def paint(text, code):
+        return f'\x1b[{code}m{text}\x1b[0m' if color else text
+
+    def lane(name):
+        return (f"{state[f'{name}_samples']:>3} 样本 · "
+                f"{state[f'{name}_samples_s']:.2f} 样本/s · "
+                f"{_format_value(state[f'{name}_logical_mib_s'], '.2f')} MiB/s")
+
+    wall = state['update_wall_s']
+    duration = paint(f'{wall:.2f} 秒/步', '1;33' if wall >= 5. else '1;36')
+    heading = paint(f"📊 数据供给 · Step {state['step']:,}", '1;36')
+    pfs_queue = _format_value(state['pfs_worker_queue_batches_approx'], ',d')
+    if pfs_queue != '—':
+        pfs_queue = f'≈{pfs_queue} 批'
+    pfs_label = paint('🟩 PFS', '1;32')
+    bos_label = paint('🟦 BOS', '1;34')
+    ready = _meter(state['bos_decoded_queue_batches'], state['bos_decoded_queue_capacity'])
+    pending = state['bos_decoded_pending_batches']
+    staged = f' + {pending} 批待取' if pending else ''
+    bos_queue = paint(ready, '1;34' if state['bos_decoded_queue_batches'] else '90')
+
+    plan = state['bos_plan_state']
+    scheduler = state['bos_download_scheduler']
+    if state['bos_background_error'] or plan == 'failed':
+        status = paint('⚠️ BOS 后台故障 · PFS 保底', '1;33')
+    elif plan in {'building', 'waiting'}:
+        status = '🛠 生成采样计划' if plan == 'building' else '🛠 等待节点计划'
+    elif state['bos_download_active']:
+        status = '☁️ 节点补货中' if scheduler == 'node' else '☁️ BOS 补货中'
+    elif state['bos_samples'] or state['bos_decoded_queue_batches'] or pending:
+        status = '✓ BOS 已供数'
+    elif scheduler:
+        status = '○ 等待 BOS 数据'
+    else:
+        status = '○ BOS 已启用'
+
+    fill = _format_value(state['bos_cache_fill_mib_s'], '.2f')
+    reserved = _format_value(state['bos_reserved_mib'], ',.0f')
+    capacity = _format_value(state['bos_cache_capacity_mib'], ',.0f')
+    retries = state['bos_retry_rounds_total']
+    retry_label = paint(f'↻ {retries:,} 次重试', '33' if retries else '90')
+    return '\n'.join([
+        f"╭─ {heading} · {duration} · {paint('master / rank 0', '90')}",
+        f"│ {pfs_label}  {lane('pfs')}  │ 队列 {pfs_queue}",
+        f"│ {bos_label}  {lane('bos')}  │ 就绪 {bos_queue}{staged}",
+        f"│ 📦 缓存填充 {fill} MiB/s · 本 rank 预留 {reserved} MiB · 容量上限 {capacity} MiB",
+        f"╰─ {status} · {retry_label}",
+    ])
+
+
 class DataStepInfo:
-    def __init__(self, config, rank, logger, stream, clock=time.monotonic, device=None):
+    def __init__(self, config, rank, logger, stream, clock=time.monotonic, device=None, *, display=None, color=False):
         self.enabled = bool(config.get('enabled', False))
         self.rank, self.logger, self.stream, self.clock = rank, logger, stream, clock
         self.device = device if getattr(device, 'type', None) == 'cuda' else None
+        self.display = display if rank == 0 else None
+        self.color = color
         mode = config.get('async_prefetch', {}).get('mode', 'pfs_backed') if config.get('async_prefetch', {}).get('enabled') else 'synchronous'
         logger.info('========== BOS DATA %s | rank=%d mode=%s sources=%d caption_mode=%s ==========',
                     'ENABLED' if self.enabled else 'DISABLED', rank, mode if self.enabled else 'PFS_ONLY',
-                    len(config.get('sources', ())) if self.enabled else 0, config.get('caption_mode', 'long'))
+                    len(config.get('sources', ())) if self.enabled else 0, config.get('caption_mode', 'long'),
+                    extra={'file_only': rank != 0})
         if self.enabled:
             logger.info('DATA_IO units: per-rank samples/s and logical encoded MiB/s over update wall time; '
                         'BOS cache_fill is completed block bytes, NOT wire bandwidth; queue sizes approximate; null=unavailable. '
-                        'Counts describe completed training windows, not prefetched examples; each caption counts as a sample.')
+                        'Counts describe completed training windows, not prefetched examples; each caption counts as a sample.',
+                        extra={'file_only': True})
 
     def begin(self):
         if self.enabled:
@@ -113,7 +189,8 @@ class DataStepInfo:
                       gpu_ms={k: round(v, 2) for k, v in gpu_ms.items()}, gpu_events_pending=pending,
                       micro_shapes=self._micro_shapes, bos_samples=result['bos_samples'],
                       pfs_samples=result['pfs_samples'], bos_plan_state=result['bos_plan_state'])
-        self.logger.info('SLOW_STEP step=%d rank=%d %s', step, self.rank, json.dumps(values, sort_keys=True))
+        self.logger.info('SLOW_STEP step=%d rank=%d %s', step, self.rank, json.dumps(values, sort_keys=True),
+                         extra={'file_only': True})
 
     def end(self, step, window):
         if not self.enabled:
@@ -154,7 +231,10 @@ class DataStepInfo:
                       bos_cache_fill_mib_s=(round(max(0, completed-self.before)/2**20/elapsed, 3)
                                             if completed is not None and self.before is not None else None),
                       **state)
-        self.logger.info('DATA_IO step=%d rank=%d BOS=ENABLED %s', step, self.rank, json.dumps(result, sort_keys=True))
+        self.logger.info('DATA_IO step=%d rank=%d BOS=ENABLED %s', step, self.rank, json.dumps(result, sort_keys=True),
+                         extra={'file_only': True})
         if elapsed >= 5.:
             self._log_slow(step, elapsed, result)
+        if self.display is not None:
+            self.display(format_data_panel(result, color=self.color))
         return result

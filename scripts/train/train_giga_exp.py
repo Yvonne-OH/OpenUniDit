@@ -469,9 +469,11 @@ def setup_logging(output_dir, rank):
     logger = logging.getLogger("giga_exp")
     logger.setLevel(logging.INFO)
     logger.handlers.clear()
+    logger.propagate = False
     formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
     console = logging.StreamHandler()
     console.setFormatter(formatter)
+    console.addFilter(lambda record: not getattr(record, "file_only", False))
     logger.addHandler(console)
     if rank == 0:
         file_handler = logging.FileHandler(run_log_dir / "train.log", encoding="utf-8")
@@ -1326,8 +1328,12 @@ def main():
     device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
-    from optimizations.data_step_info import DataStepInfo
-    data_step_info = DataStepInfo(cfg.get('dataset', {}).get('bos_dataset', {}) or {}, rank, logger, None, device=device)
+    from optimizations.data_step_info import DataStepInfo, data_console_color
+    data_step_info = DataStepInfo(
+        cfg.get('dataset', {}).get('bos_dataset', {}) or {}, rank, logger, None, device=device,
+        display=lambda panel: tqdm.write(panel, file=sys.stderr),
+        color=data_console_color(sys.stderr),
+    )
     if rank == 0:
         logger.info("distributed world_size=%s node_rank=%s global_rank=%s local_rank=%s", os.environ.get("WORLD_SIZE", "1"), os.environ.get("GIGA_NODE_RANK", os.environ.get("NODE_RANK", "0")), os.environ.get("RANK", "0"), os.environ.get("LOCAL_RANK", "0"))
     checkpoint_dir = output_dir / "checkpoints" / "state"
@@ -1897,7 +1903,8 @@ def main():
         if rank == 0 and perf_payload and hasattr(data_stream, "metrics"):
             bos_payload = data_stream.metrics()
             perf_payload.update(bos_payload)
-            logger.info("bos_async step=%d metrics=%s", step, json.dumps(bos_payload, sort_keys=True))
+            logger.info("bos_async step=%d metrics=%s", step, json.dumps(bos_payload, sort_keys=True),
+                        extra={"file_only": data_step_info.enabled})
         regional_ops = getattr(engine.module, "_regional_ops", None)
         if regional_ops is not None and perf_payload:
             regional_payload = regional_ops.metrics()

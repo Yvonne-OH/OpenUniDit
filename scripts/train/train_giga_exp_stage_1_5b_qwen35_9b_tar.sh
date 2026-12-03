@@ -129,6 +129,10 @@ fi
 # Keep Triton compilation traffic off shared PFS.
 export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-/tmp/giga_qwen35_9b_tar_${UID}/triton}"
 export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-/tmp/giga_qwen35_9b_tar_${UID}/inductor}"
+# Detect an interactive terminal before tee turns the worker's stderr into a pipe.
+if [[ -t 1 && "${TERM:-}" != dumb ]]; then
+  export GIGA_DATA_COLOR="${GIGA_DATA_COLOR:-always}"
+fi
 mkdir -p "$GIGA_RUN_LOG_DIR" "$TRITON_CACHE_DIR" "$TORCHINDUCTOR_CACHE_DIR"
 printf 'Launching %s node(s), %s GPU(s)/node, node rank %s with %s\n' "$nodes" "$gpus" "$rank" "$PYTHON_EXEC"
 "${cmd[@]}" 2>&1 | tee -a "$GIGA_RUN_LOG_DIR/console.node-$rank.log"

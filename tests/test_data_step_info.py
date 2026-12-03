@@ -1,7 +1,15 @@
-import unittest,logging,queue
+import ast
+from contextlib import redirect_stderr
+import io
+import logging
+import os
+from pathlib import Path
+import queue
+import tempfile
+import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
-from optimizations.data_step_info import DataStepInfo,buffer_state
+from unittest.mock import Mock, patch
+from optimizations.data_step_info import DataStepInfo, data_console_color
 class DataInfo(unittest.TestCase):
  def stream(self):
   self.download={};self.stats={'reserved_bytes':2**20,'ready_blocks':1,'pending_batches':2}
@@ -52,3 +60,56 @@ class DataInfo(unittest.TestCase):
   self.assertIn('dit_forward', out['cpu_ms'])
   self.assertEqual(out['gpu_events_pending'], {'backward': 1})
   pending.synchronize.assert_not_called()
+
+ def test_master_panel_and_file_only_telemetry(self):
+  source = Path(__file__).resolve().parents[1] / "scripts/train/train_giga_exp.py"
+  tree = ast.parse(source.read_text())
+  setup = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "setup_logging")
+  scope = dict(logging=logging, os=os, Path=Path)
+  exec(compile(ast.Module(body=[setup], type_ignores=[]), str(source), "exec"), scope)
+  with tempfile.TemporaryDirectory() as raw_dir, patch.dict(os.environ, {"GIGA_RUN_LOG_DIR": raw_dir}):
+   for rank in (0, 7, 8):
+    buf = io.StringIO()
+    with redirect_stderr(buf):
+     logger = scope["setup_logging"](Path(raw_dir), rank)
+     clock = iter([10., 16.]).__next__
+     stream = self.stream()
+     info = DataStepInfo({"enabled": True}, rank, logger, stream, clock, display=lambda text: print(text, file=buf),
+                         color=rank == 0)
+     info.begin()
+     stream._bos_queue.put("decoded")
+     info.end(36309, [])
+     for handler in list(logger.handlers):
+      logger.removeHandler(handler)
+      handler.close()
+
+    stdout = buf.getvalue()
+    self.assertNotIn("DATA_IO step=", stdout)
+    self.assertNotIn("SLOW_STEP", stdout)
+    if rank == 0:
+     self.assertIn("📊 数据供给 · Step 36,309", stdout)
+     self.assertIn("███░░░ 1/2", stdout)
+     self.assertIn("master / rank 0", stdout)
+     self.assertIn("\x1b[1;36m", stdout)
+    else:
+     self.assertEqual(stdout, "")
+
+    name = "train.log" if rank == 0 else f"train_rank{rank}.log"
+    file_log = (Path(raw_dir) / name).read_text()
+    self.assertIn(f"DATA_IO step=36309 rank={rank}", file_log)
+    self.assertIn(f"SLOW_STEP step=36309 rank={rank}", file_log)
+    self.assertNotIn("\x1b[", file_log)
+
+ def test_terminal_color_modes(self):
+  stream = Mock()
+  stream.isatty.return_value = False
+  with patch.dict(os.environ, {}, clear=True):
+   self.assertFalse(data_console_color(stream))
+   with patch.dict(os.environ, {"GIGA_DATA_COLOR": "always"}):
+    self.assertTrue(data_console_color(stream))
+    with patch.dict(os.environ, {"NO_COLOR": ""}):
+     self.assertFalse(data_console_color(stream))
+   stream.isatty.return_value = True
+   self.assertTrue(data_console_color(stream))
+   with patch.dict(os.environ, {"GIGA_DATA_COLOR": "never"}):
+    self.assertFalse(data_console_color(stream))
