@@ -1,5 +1,6 @@
 """Training console summaries and per-rank telemetry without extra synchronization."""
 from contextlib import contextmanager
+from itertools import zip_longest
 import json
 import os
 import time
@@ -109,8 +110,46 @@ def _training_lines(step, total, loss, lr, sigma_mean, samples_per_s, color):
     )
 
 
+def _sigma_lines(payload, color):
+    """Format only the global sigma buckets for the interactive console."""
+    if not payload:
+        return []
+    updates = int(payload['diagnostics/window_updates'])
+    samples = int(payload['diagnostics/samples'])
+    nonfinite = int(payload['diagnostics/nonfinite_samples'])
+    title = _paint('🧪 Sigma 诊断', '1;35', color)
+    health = _paint(f'非有限 {nonfinite:,}', '1;33' if nonfinite else '32', color)
+    lines = [f'{title} · 最近 {updates:,} 步 · {samples:,} 样本 · {health}']
+
+    prefix = 'diagnostics/all/sigma_'
+    buckets = sorted(key.removesuffix('/samples') for key in payload
+                     if key.startswith(prefix) and key.endswith('/samples'))
+    if not buckets:
+        return lines
+
+    def columns(interval, count, loss):
+        return f'{interval:<9}  {count:>7}  {loss:>15}'
+
+    header = columns('σ', 'n', 'Loss μ ± std')
+    lines.append(f'{header}   │   {header}')
+    rows = []
+    for key in buckets:
+        interval = key.removeprefix(prefix).replace('-', '–', 1)
+        count = int(payload[f'{key}/samples'])
+        mean = payload.get(f'{key}/loss_mean')
+        std = payload.get(f'{key}/loss_std')
+        loss = _format_value(mean, '.4f')
+        if mean is not None and std is not None:
+            loss += f' ± {std:.4f}'
+        rows.append(columns(interval, f'{count:,}', loss))
+    half = (len(rows)+1)//2
+    for left, right in zip_longest(rows[:half], rows[half:]):
+        lines.append(f'{left}   │   {right}' if right is not None else left)
+    return lines
+
+
 def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_hash,
-                      samples_per_s, display=None, color=False):
+                      samples_per_s, display=None, color=False, sigma_payload=None):
     """Keep reproducible per-rank records and show the reduced metrics once."""
     logger.info(
         "rank=%d step=%d loss=%.6f data=%s lr=%.3e time=%s sigma_mean=%.5f",
@@ -118,10 +157,12 @@ def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_h
         extra={"file_only": True},
     )
     if rank == 0 and display is not None:
-        display('\n'.join(_training_lines(step, total, loss, lr, sigma_mean, samples_per_s, color)))
+        lines = _training_lines(step, total, loss, lr, sigma_mean, samples_per_s, color)
+        display('\n'.join((*lines, *_sigma_lines(sigma_payload, color))))
 
 
-def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samples_seen, color=False):
+def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samples_seen,
+                      color=False, sigma_payload=None):
     """Show global consumption and queue totals with the local downloader status."""
     def paint(text, code):
         return _paint(text, code, color)
@@ -171,7 +212,7 @@ def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samp
     unknown_total = f' · 来源未知 {unknown_run:,}' if unknown_run else ''
     pfs_total = paint(f"PFS {state['global_run_pfs_samples']:,}", '1;32')
     bos_total = paint(f"BOS {state['global_run_bos_samples']:,}", '1;34')
-    return '\n'.join([
+    lines = [
         f"╭─ {progress} · {duration}",
         f"│ {metrics}",
         f"│ {pfs_label}  {lane('pfs')}  │ 取数后队列 {pfs_queue}",
@@ -179,8 +220,13 @@ def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samp
         f"│ 🧮 本次启动累计  {pfs_total} · {bos_total}{unknown_total} 样本",
         f"│ 🌐 全程已训练 {samples_seen:,} 样本{unknown_now}",
         f"│ 📦 rank 0 缓存填充 {fill} MiB/s · 预留 {reserved} MiB · 容量上限 {capacity} MiB",
-        f"╰─ rank 0 · {status} · {retry_label}",
-    ])
+    ]
+    diagnostics = _sigma_lines(sigma_payload, color)
+    if diagnostics:
+        lines.append(f"├─ {diagnostics[0]}")
+        lines.extend(f"│  {line}" for line in diagnostics[1:])
+    lines.append(f"╰─ rank 0 · {status} · {retry_label}")
+    return '\n'.join(lines)
 
 
 class DataStepInfo:

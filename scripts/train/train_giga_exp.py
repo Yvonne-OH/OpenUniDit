@@ -1934,7 +1934,7 @@ def main():
         perf_payload.update(sigma_payload)
         if rank == 0 and sigma_payload:
             logger.info("sigma_diagnostics step=%d metrics=%s", step,
-                        json.dumps(sigma_payload, sort_keys=True, allow_nan=False))
+                        json.dumps(sigma_payload, sort_keys=True, allow_nan=False), extra={"file_only": True})
         if readout_payload:
             logger.info("readout step=%d diagnostics=%s", step,
                         json.dumps(readout_payload, sort_keys=True, allow_nan=False))
@@ -1953,6 +1953,7 @@ def main():
                 display_step_panel(format_data_panel(
                     step_data, total=max_steps, loss=loss_value, lr=lr_now, sigma_mean=sigma_mean,
                     samples_per_s=throughput_value, samples_seen=samples_seen, color=console_color,
+                    sigma_payload=sigma_payload,
                 ))
             elif progress is not None:
                 throughput = "--" if throughput_value is None else f"{throughput_value:.1f}"
@@ -1965,6 +1966,7 @@ def main():
                 logger, rank, step, max_steps, loss=loss_value, lr=lr_now, sigma_mean=sigma_mean,
                 data_hash=data_hash, samples_per_s=throughput_value if rank == 0 else None,
                 display=None if step_data is not None else display_step_panel, color=console_color,
+                sigma_payload=sigma_payload,
             )
             if rank == 0 and (wandb_run or swanlab_run):
                 payload = {"train/loss": loss_value, "train/lr": lr_now, "train/sigma_mean": sigma_mean, "train/samples": samples_seen}

@@ -3,6 +3,7 @@ from collections import deque
 import hashlib
 from contextlib import redirect_stderr
 import io
+import json
 import logging
 import os
 from pathlib import Path
@@ -72,11 +73,19 @@ class DataInfo(unittest.TestCase):
   main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
   loop = next(n for n in main.body if isinstance(n, ast.While) and "step < max_steps" in ast.unparse(n.test))
   display_update = next(n for n in loop.body if isinstance(n, ast.If) and "throughput_window.append" in ast.unparse(n))
+  sigma_log = next(n for n in loop.body if isinstance(n, ast.If) and "sigma_diagnostics step" in ast.unparse(n))
   log_update = next(n for n in loop.body if isinstance(n, ast.If) and "step % log_every" in ast.unparse(n.test))
   progress_init = next(n for n in main.body if isinstance(n, ast.If) and
                        "tqdm(total=max_steps" in ast.unparse(n))
-  display_code = compile(ast.Module(body=[progress_init, display_update, *log_update.body[:2]], type_ignores=[]),
+  display_code = compile(ast.Module(body=[progress_init, sigma_log, display_update, *log_update.body[:2]], type_ignores=[]),
                          str(source), "exec")
+  sigma_payload = {
+   "diagnostics/window_updates": 100, "diagnostics/samples": 12800., "diagnostics/nonfinite_samples": 0.,
+   "diagnostics/all/sigma_0.0-0.1/samples": 467., "diagnostics/all/sigma_0.0-0.1/loss_mean": .800519,
+   "diagnostics/all/sigma_0.0-0.1/loss_std": .161231,
+   "diagnostics/all/sigma_0.1-0.2/samples": 0.,
+   "diagnostics/output/sigma_0.0-0.1/latent_variance": 42.,
+  }
   with tempfile.TemporaryDirectory() as raw_dir, patch.dict(os.environ, {"GIGA_RUN_LOG_DIR": raw_dir}):
    for rank in (0, 7, 8):
     buf = io.StringIO()
@@ -99,6 +108,7 @@ class DataInfo(unittest.TestCase):
       time=NS(perf_counter=lambda: 20.), loss_value=.193906, lr_now=8e-5, sigma_mean=.68879,
       console_color=rank == 0, display_step_panel=lambda text: print(text, file=buf),
       format_data_panel=format_data_panel, log_training_step=log_training_step,
+      sigma_payload=sigma_payload, json=json,
       last_captions=["fixture"], hashlib=hashlib,
      ))
      tqdm_mock.assert_not_called()
@@ -108,10 +118,16 @@ class DataInfo(unittest.TestCase):
 
     stdout = buf.getvalue()
     self.assertNotIn("DATA_IO step=", stdout)
+    self.assertNotIn("sigma_diagnostics step=", stdout)
+    self.assertNotIn("latent_variance", stdout)
     self.assertNotIn("SLOW_STEP", stdout)
     self.assertNotIn("rank=0 step=38126 loss=", stdout)
     if rank == 0:
      self.assertEqual(stdout.count("🚂 训练进度"), 1)
+     self.assertEqual(stdout.count("🧪 Sigma 诊断"), 1)
+     self.assertIn("最近 100 步 · 12,800 样本", stdout)
+     self.assertIn("0.8005 ± 0.1612", stdout)
+     self.assertRegex(stdout, r"0.1–0.2 +0 +—")
      self.assertIn("38,126/6,944,912", stdout)
      self.assertIn("0.55%", stdout)
      self.assertIn("34.8 样本/s", stdout)
@@ -132,6 +148,9 @@ class DataInfo(unittest.TestCase):
     self.assertIn(f"SLOW_STEP step=38126 rank={rank}", file_log)
     self.assertIn(f"rank={rank} step=38126 loss=0.193906 data=", file_log)
     self.assertNotIn("\x1b[", file_log)
+    if rank == 0:
+     self.assertIn("sigma_diagnostics step=38126 metrics=", file_log)
+     self.assertIn("latent_variance", file_log)
 
  def test_terminal_color_modes(self):
   stream = Mock()
@@ -186,3 +205,16 @@ class DataInfo(unittest.TestCase):
   self.assertIn("PFS · 全局  16 样本 · 8.00 样本/s · — MiB/s", panel)
   self.assertIn("BOS · 全局  0 样本 · 0.00 样本/s · 0.00 MiB/s", panel)
   self.assertIn("本次启动累计  PFS 28 · BOS 4 · 来源未知 1 样本", panel)
+
+ def test_pfs_only_summary_gets_sigma_without_another_console_write(self):
+  logger, display = Mock(), Mock()
+  payload = {
+   "diagnostics/window_updates": 5, "diagnostics/samples": 2, "diagnostics/nonfinite_samples": 1,
+   "diagnostics/all/sigma_0.0-0.1/samples": 2,
+  }
+  log_training_step(logger, 0, 5, 10, loss=.2, lr=.01, sigma_mean=.3, data_hash="example",
+                    samples_per_s=10., display=display, sigma_payload=payload)
+  display.assert_called_once()
+  panel = display.call_args.args[0]
+  self.assertIn("最近 5 步 · 2 样本 · 非有限 1", panel)
+  self.assertRegex(panel, r"0.0–0.1 +2 +—")
