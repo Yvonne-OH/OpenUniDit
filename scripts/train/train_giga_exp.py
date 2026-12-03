@@ -1328,7 +1328,7 @@ def main():
     device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
-    from optimizations.data_step_info import DataStepInfo, data_console_color, log_training_step
+    from optimizations.data_step_info import DATA_SOURCES, DataStepInfo, data_console_color, log_training_step
 
     console_color = data_console_color(sys.stderr)
 
@@ -1756,7 +1756,6 @@ def main():
         data_wait_seconds = data_wait_max = data_read_seconds = data_read_max = 0.0
         data_requests = 0
         updates_before = engine.global_steps
-        micro_metrics = torch.zeros(3, device=device)  # loss sum, sigma sum, actual sample count
         micro_moe_aux = []
         micro_bucket_sums = torch.zeros(SIGMA_BUCKETS, device=device)
         micro_bucket_counts = torch.zeros(SIGMA_BUCKETS, device=device)
@@ -1803,6 +1802,15 @@ def main():
             set_lr(client_optimizer, ds_optimizer, step, cfg["training"])
             break
 
+        # Source counts travel with the loss, sigma and sample count in the
+        # existing end-of-update reduction. Count only the committed window.
+        window_io = data_step_info.measure_window(window)
+        if window_io is None:
+            micro_metrics = torch.zeros(3, device=device)
+        else:
+            source_samples = [window_io.counts[source] for source in DATA_SOURCES]
+            micro_metrics = torch.tensor([0., 0., 0., *source_samples], device=device, dtype=torch.float32)
+        bucket_offset = micro_metrics.numel()
         loss_scale = sample_loss_scale(local_samples, grad_accum, device)
         validation_due = (cfg["validation"].get("enabled", True) and
                           next_step % int(cfg["validation"].get("every_n_steps", 1000)) == 0)
@@ -1893,13 +1901,14 @@ def main():
             dist.all_reduce(global_metrics)
             global_metrics = global_metrics.tolist()
         metric_loss, metric_sigma, metric_samples = global_metrics[:3]
-        bucket_sums = global_metrics[3:3 + SIGMA_BUCKETS]
-        bucket_counts = global_metrics[3 + SIGMA_BUCKETS:]
+        global_source_counts = global_metrics[3:bucket_offset] if window_io is not None else None
+        bucket_sums = global_metrics[bucket_offset:bucket_offset + SIGMA_BUCKETS]
+        bucket_counts = global_metrics[bucket_offset + SIGMA_BUCKETS:]
         samples_seen += int(metric_samples)
         engine.giga_samples_seen = samples_seen
         loss_value = metric_loss / metric_samples
         sigma_mean = metric_sigma / metric_samples
-        data_step_info.end(step, window)
+        data_step_info.end(step, window_io, global_counts=global_source_counts)
         perf_payload = monitor.end_update(step, lr=lr_now, loss=loss_value,
             grad_norm=engine.get_global_grad_norm() if monitoring_step else None,
             skipped_batches=skipped_this_update, data_requests=data_requests,

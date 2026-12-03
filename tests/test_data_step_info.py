@@ -22,7 +22,7 @@ class DataInfo(unittest.TestCase):
   self.download['completed_block_bytes']=2*2**20
   batch={'pixel_values':[1,2,3],'image_paths':['tar://p/s/512:1048576','bostar://b/s/512:1048576','bostar://b/s/512:1048576']}
   # Two captions share one image; both must count as training samples.
-  out=info.end(5,[(batch,None)])
+  out=info.end(5, info.measure_window([(batch,None)]))
   self.assertEqual(out['pfs_samples_s'],.5);self.assertEqual(out['bos_samples_s'],1.)
   self.assertEqual(out['bos_logical_mib_s'],1.);self.assertEqual(out['bos_cache_fill_mib_s'],1.)
   self.assertEqual(out['bos_decoded_queue_batches'],1);self.assertEqual(out['bos_cache_capacity_mib'],4.)
@@ -30,16 +30,16 @@ class DataInfo(unittest.TestCase):
   self.assertIn('DATA_IO',logger.info.call_args.args[0])
  def test_disabled_does_not_read_queue_or_clock(self):
   info=DataStepInfo({'enabled':False},0,Mock(),object(),Mock(side_effect=AssertionError('clock touched')))
-  info.begin();self.assertIsNone(info.end(1,[]))
+  info.begin();self.assertIsNone(info.end(1, info.measure_window([])))
  def test_fault_and_unsupported_byte_paths_are_explicit(self):
   s=self.stream();s._bos_error='PrefetchFailure';logger=Mock();timer=iter([0.,2.])
   i=DataStepInfo({'enabled':True},0,logger,s,lambda:next(timer));i.begin()
-  out=i.end(1,[({'pixel_values':[1,2],'image_paths':['lmdb://x/y/1:0',None]},None)])
+  out=i.end(1, i.measure_window([({'pixel_values':[1,2],'image_paths':['lmdb://x/y/1:0',None]},None)]))
   self.assertIsNone(out['pfs_logical_mib_s']);self.assertEqual(out['unknown_source_samples'],1)
   self.assertEqual(out['bos_background_error'],'PrefetchFailure')
  def test_every_step_independent_of_other_monitoring(self):
   s=self.stream();logger=Mock();clock=iter([0.,1.,2.,3.]);i=DataStepInfo({'enabled':True},0,logger,s,lambda:next(clock))
-  for step in [1,2]:i.begin();i.end(step,[])
+  for step in [1,2]:i.begin();i.end(step, i.measure_window([]))
   self.assertEqual(sum(c.args[0].startswith('DATA_IO step') for c in logger.info.call_args_list),2)
 
  def test_slow_step_reports_fetch_and_phases_without_gpu_wait(self):
@@ -51,7 +51,7 @@ class DataInfo(unittest.TestCase):
   pending=Mock()
   pending.query.return_value=False
   info._phase_events.append(('backward', Mock(), pending))
-  info.end(42, [])
+  info.end(42, info.measure_window([]))
   self.assertTrue(logger.info.call_args.args[0].startswith('SLOW_STEP'))
   import json
   out=json.loads(logger.info.call_args.args[-1])
@@ -78,7 +78,7 @@ class DataInfo(unittest.TestCase):
                          color=rank == 0)
      info.begin()
      stream._bos_queue.put("decoded")
-     info.end(36309, [])
+     info.end(36309, info.measure_window([]))
      log_training_step(logger, rank, 38020, 6944912, loss=.193906, lr=8e-5, sigma_mean=.68879,
                        data_hash="55849d1b", samples_per_s=34.8,
                        display=lambda text: print(text, file=buf), color=rank == 0)
@@ -123,3 +123,29 @@ class DataInfo(unittest.TestCase):
    self.assertTrue(data_console_color(stream))
    with patch.dict(os.environ, {"GIGA_DATA_COLOR": "never"}):
     self.assertFalse(data_console_color(stream))
+
+ def test_global_source_counts_and_run_total_exclude_padding_and_keep_rank_scope(self):
+  display = Mock()
+  info = DataStepInfo({"enabled": True}, 0, Mock(), self.stream(),
+                      iter([10., 12., 20., 22.]).__next__, display=display)
+  window = [
+   ({"pixel_values": [1, 2, 3], "image_paths": ["tar://a/128:100", "bostar://b/256:200"]}, None),
+   ({"pixel_values": [4], "_optional_bos_padding": True}, None),
+  ]
+
+  info.begin()
+  measured = info.measure_window(window)
+  out = info.end(9, measured, global_counts=(12, 4, 1))
+  self.assertEqual((out["pfs_samples"], out["bos_samples"], out["unknown_source_samples"]), (1, 1, 1))
+  self.assertEqual(out["bos_tail_padding_batches"], 1)
+  self.assertEqual(out["global_step_pfs_samples"], 12)
+  self.assertEqual(out["global_run_bos_samples"], 4)
+
+  info.begin()
+  out = info.end(10, info.measure_window([]), global_counts=(16, 0, 0))
+  self.assertEqual(out["global_step_bos_samples"], 0)
+  self.assertEqual(out["global_run_pfs_samples"], 28)
+  self.assertEqual(out["global_run_bos_samples"], 4)
+  panel = display.call_args.args[0]
+  self.assertIn("全局本步  PFS 16 · BOS 0 样本", panel)
+  self.assertIn("本次启动累计  PFS 28 · BOS 4 · 来源未知 1 样本", panel)

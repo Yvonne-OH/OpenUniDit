@@ -3,6 +3,17 @@ from contextlib import contextmanager
 import json
 import os
 import time
+from typing import NamedTuple
+
+
+DATA_SOURCES = ('pfs', 'bos', 'unknown')
+
+
+class WindowConsumption(NamedTuple):
+    counts: dict
+    sizes: dict
+    unknown_bytes: dict
+    padding_batches: int
 
 
 def _qsize(q):
@@ -141,13 +152,22 @@ def format_data_panel(state, *, color=False):
     capacity = _format_value(state['bos_cache_capacity_mib'], ',.0f')
     retries = state['bos_retry_rounds_total']
     retry_label = paint(f'↻ {retries:,} 次重试', '33' if retries else '90')
-    return '\n'.join([
-        f"╭─ {heading} · {duration} · {paint('master / rank 0', '90')}",
+    lines = [f"╭─ {heading} · {duration} · {paint('master / rank 0', '90')}"]
+    if 'global_step_pfs_samples' in state:
+        for scope, label in (('step', '🌐 全局本步'), ('run', '🧮 本次启动累计')):
+            counts = {source: state[f'global_{scope}_{source}_samples'] for source in DATA_SOURCES}
+            pfs_count = paint(f"PFS {counts['pfs']:,}", '1;32')
+            bos_count = paint(f"BOS {counts['bos']:,}", '1;34')
+            unknown = f" · 来源未知 {counts['unknown']:,}" if counts['unknown'] else ''
+            lines.append(f"│ {label}  {pfs_count} · {bos_count}{unknown} 样本")
+        lines.append("│ 本 rank 读速与队列")
+    lines.extend([
         f"│ {pfs_label}  {lane('pfs')}  │ 队列 {pfs_queue}",
         f"│ {bos_label}  {lane('bos')}  │ 就绪 {bos_queue}{staged}",
         f"│ 📦 缓存填充 {fill} MiB/s · 本 rank 预留 {reserved} MiB · 容量上限 {capacity} MiB",
         f"╰─ {status} · {retry_label}",
     ])
+    return '\n'.join(lines)
 
 
 class DataStepInfo:
@@ -157,6 +177,7 @@ class DataStepInfo:
         self.device = device if getattr(device, 'type', None) == 'cuda' else None
         self.display = display if rank == 0 else None
         self.color = color
+        self.run_samples = dict.fromkeys(DATA_SOURCES, 0)
         mode = config.get('async_prefetch', {}).get('mode', 'pfs_backed') if config.get('async_prefetch', {}).get('enabled') else 'synchronous'
         logger.info('========== BOS DATA %s | rank=%d mode=%s sources=%d caption_mode=%s ==========',
                     'ENABLED' if self.enabled else 'DISABLED', rank, mode if self.enabled else 'PFS_ONLY',
@@ -225,11 +246,10 @@ class DataStepInfo:
         self.logger.info('SLOW_STEP step=%d rank=%d %s', step, self.rank, json.dumps(values, sort_keys=True),
                          extra={'file_only': True})
 
-    def end(self, step, window):
+    def measure_window(self, window):
         if not self.enabled:
             return None
-        elapsed = max(self.clock()-self.start, 1e-9)
-        counts = dict(pfs=0, bos=0, unknown=0)
+        counts = dict.fromkeys(DATA_SOURCES, 0)
         sizes = dict(pfs=0, bos=0)
         unknown_bytes = dict(pfs=0, bos=0)
         padding_batches = 0
@@ -253,6 +273,13 @@ class DataStepInfo:
                     sizes[lane] += int(path.rsplit('/', 1)[-1].split(':')[1])
                 except (ValueError, IndexError):
                     unknown_bytes[lane] += 1
+        return WindowConsumption(counts, sizes, unknown_bytes, padding_batches)
+
+    def end(self, step, window_io, *, global_counts=None):
+        if window_io is None:
+            return None
+        counts, sizes, unknown_bytes, padding_batches = window_io
+        elapsed = max(self.clock()-self.start, 1e-9)
         state = buffer_state(self.stream)
         completed = state.pop('bos_completed_block_bytes_total')
         result = dict(step=step, rank=self.rank, scope='rank_local', update_wall_s=round(elapsed, 4),
@@ -264,6 +291,12 @@ class DataStepInfo:
                       bos_cache_fill_mib_s=(round(max(0, completed-self.before)/2**20/elapsed, 3)
                                             if completed is not None and self.before is not None else None),
                       **state)
+        if global_counts is not None:
+            for source, count in zip(DATA_SOURCES, global_counts):
+                count = int(count)
+                self.run_samples[source] += count
+                result[f'global_step_{source}_samples'] = count
+                result[f'global_run_{source}_samples'] = self.run_samples[source]
         self.logger.info('DATA_IO step=%d rank=%d BOS=ENABLED %s', step, self.rank, json.dumps(result, sort_keys=True),
                          extra={'file_only': True})
         if elapsed >= 5.:
