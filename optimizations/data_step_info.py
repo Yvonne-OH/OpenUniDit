@@ -81,17 +81,7 @@ def _paint(text, code, color):
     return f'\x1b[{code}m{text}\x1b[0m' if color else text
 
 
-def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_hash,
-                      samples_per_s, display, color=False):
-    """Keep reproducible per-rank records and show the reduced metrics once."""
-    logger.info(
-        "rank=%d step=%d loss=%.6f data=%s lr=%.3e time=%s sigma_mean=%.5f",
-        rank, step, loss, data_hash, lr, time.strftime("%H:%M:%S"), sigma_mean,
-        extra={"file_only": True},
-    )
-    if rank != 0:
-        return
-
+def _training_lines(step, total, loss, lr, sigma_mean, samples_per_s, color):
     fraction = min(1., max(0., step / total)) if total > 0 else 0.
     width = 12
     full, partial = divmod(round(fraction * width * 8), 8)
@@ -104,13 +94,27 @@ def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_h
     objective = _paint(f'{loss:.6f}', '1;32', color)
     rate = _paint(f'{lr:.2e}', '1;35', color)
     sigma = _paint(f'{sigma_mean:.5f}', '1;34', color)
-    display(
-        f'{header}  {progress}  {track}  {fraction:.2%}  ·  {throughput}\n'
-        f'   🎯 Loss {objective}   🔧 LR {rate}   🌡️ σ 均值 {sigma}'
+    return (
+        f'{header}  {progress}  {track}  {fraction:.2%}',
+        f'🎯 Loss {objective} · 🔧 LR {rate} · 🌡️ σ 均值 {sigma} · {throughput}',
+
     )
 
-def format_data_panel(state, *, color=False):
-    """Render one rank's update. Keep consumed bytes separate from cache fill."""
+
+def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_hash,
+                      samples_per_s, display=None, color=False):
+    """Keep reproducible per-rank records and show the reduced metrics once."""
+    logger.info(
+        "rank=%d step=%d loss=%.6f data=%s lr=%.3e time=%s sigma_mean=%.5f",
+        rank, step, loss, data_hash, lr, time.strftime("%H:%M:%S"), sigma_mean,
+        extra={"file_only": True},
+    )
+    if rank == 0 and display is not None:
+        display('\n'.join(_training_lines(step, total, loss, lr, sigma_mean, samples_per_s, color)))
+
+
+def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samples_seen, color=False):
+    """Show training progress, global consumption and local queues for one step."""
     def paint(text, code):
         return _paint(text, code, color)
 
@@ -121,12 +125,11 @@ def format_data_panel(state, *, color=False):
 
     wall = state['update_wall_s']
     duration = paint(f'{wall:.2f} 秒/步', '1;33' if wall >= 5. else '1;36')
-    heading = paint(f"📊 数据供给 · Step {state['step']:,}", '1;36')
     pfs_queue = _format_value(state['pfs_worker_queue_batches_approx'], ',d')
     if pfs_queue != '—':
         pfs_queue = f'≈{pfs_queue} 批'
-    pfs_label = paint('🟩 PFS', '1;32')
-    bos_label = paint('🟦 BOS', '1;34')
+    pfs_label = paint('🟩 PFS · rank 0', '1;32')
+    bos_label = paint('🟦 BOS · rank 0', '1;34')
     ready = _meter(state['bos_decoded_queue_batches'], state['bos_decoded_queue_capacity'])
     pending = state['bos_decoded_pending_batches']
     staged = f' + {pending} 批待取' if pending else ''
@@ -152,15 +155,16 @@ def format_data_panel(state, *, color=False):
     capacity = _format_value(state['bos_cache_capacity_mib'], ',.0f')
     retries = state['bos_retry_rounds_total']
     retry_label = paint(f'↻ {retries:,} 次重试', '33' if retries else '90')
-    lines = [f"╭─ {heading} · {duration} · {paint('master / rank 0', '90')}"]
+    progress, metrics = _training_lines(state['step'], total, loss, lr, sigma_mean, samples_per_s, color)
+    lines = [f"╭─ {progress} · {duration}", f"│ {metrics}"]
     if 'global_step_pfs_samples' in state:
         for scope, label in (('step', '🌐 全局本步'), ('run', '🧮 本次启动累计')):
             counts = {source: state[f'global_{scope}_{source}_samples'] for source in DATA_SOURCES}
             pfs_count = paint(f"PFS {counts['pfs']:,}", '1;32')
             bos_count = paint(f"BOS {counts['bos']:,}", '1;34')
             unknown = f" · 来源未知 {counts['unknown']:,}" if counts['unknown'] else ''
-            lines.append(f"│ {label}  {pfs_count} · {bos_count}{unknown} 样本")
-        lines.append("│ 本 rank 读速与队列")
+            lifetime = f"  │ 全程已训练 {samples_seen:,} 样本" if scope == 'step' else ''
+            lines.append(f"│ {label}  {pfs_count} · {bos_count}{unknown} 样本{lifetime}")
     lines.extend([
         f"│ {pfs_label}  {lane('pfs')}  │ 队列 {pfs_queue}",
         f"│ {bos_label}  {lane('bos')}  │ 就绪 {bos_queue}{staged}",
@@ -171,12 +175,10 @@ def format_data_panel(state, *, color=False):
 
 
 class DataStepInfo:
-    def __init__(self, config, rank, logger, stream, clock=time.monotonic, device=None, *, display=None, color=False):
+    def __init__(self, config, rank, logger, stream, clock=time.monotonic, device=None):
         self.enabled = bool(config.get('enabled', False))
         self.rank, self.logger, self.stream, self.clock = rank, logger, stream, clock
         self.device = device if getattr(device, 'type', None) == 'cuda' else None
-        self.display = display if rank == 0 else None
-        self.color = color
         self.run_samples = dict.fromkeys(DATA_SOURCES, 0)
         mode = config.get('async_prefetch', {}).get('mode', 'pfs_backed') if config.get('async_prefetch', {}).get('enabled') else 'synchronous'
         logger.info('========== BOS DATA %s | rank=%d mode=%s sources=%d caption_mode=%s ==========',
@@ -301,6 +303,4 @@ class DataStepInfo:
                          extra={'file_only': True})
         if elapsed >= 5.:
             self._log_slow(step, elapsed, result)
-        if self.display is not None:
-            self.display(format_data_panel(result, color=self.color))
         return result

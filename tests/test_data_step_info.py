@@ -1,4 +1,6 @@
 import ast
+from collections import deque
+import hashlib
 from contextlib import redirect_stderr
 import io
 import logging
@@ -9,7 +11,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
-from optimizations.data_step_info import DataStepInfo, data_console_color, log_training_step
+from optimizations.data_step_info import DataStepInfo, data_console_color, format_data_panel, log_training_step
 class DataInfo(unittest.TestCase):
  def stream(self):
   self.download={};self.stats={'reserved_bytes':2**20,'ready_blocks':1,'pending_batches':2}
@@ -67,6 +69,14 @@ class DataInfo(unittest.TestCase):
   setup = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "setup_logging")
   scope = dict(logging=logging, os=os, Path=Path)
   exec(compile(ast.Module(body=[setup], type_ignores=[]), str(source), "exec"), scope)
+  main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+  loop = next(n for n in main.body if isinstance(n, ast.While) and "step < max_steps" in ast.unparse(n.test))
+  display_update = next(n for n in loop.body if isinstance(n, ast.If) and "throughput_window.append" in ast.unparse(n))
+  log_update = next(n for n in loop.body if isinstance(n, ast.If) and "step % log_every" in ast.unparse(n.test))
+  progress_init = next(n for n in main.body if isinstance(n, ast.If) and
+                       "tqdm(total=max_steps" in ast.unparse(n))
+  display_code = compile(ast.Module(body=[progress_init, display_update, *log_update.body[:2]], type_ignores=[]),
+                         str(source), "exec")
   with tempfile.TemporaryDirectory() as raw_dir, patch.dict(os.environ, {"GIGA_RUN_LOG_DIR": raw_dir}):
    for rank in (0, 7, 8):
     buf = io.StringIO()
@@ -74,14 +84,20 @@ class DataInfo(unittest.TestCase):
      logger = scope["setup_logging"](Path(raw_dir), rank)
      clock = iter([10., 16.]).__next__
      stream = self.stream()
-     info = DataStepInfo({"enabled": True}, rank, logger, stream, clock, display=lambda text: print(text, file=buf),
-                         color=rank == 0)
+     info = DataStepInfo({"enabled": True}, rank, logger, stream, clock)
      info.begin()
      stream._bos_queue.put("decoded")
-     info.end(36309, info.measure_window([]))
-     log_training_step(logger, rank, 38020, 6944912, loss=.193906, lr=8e-5, sigma_mean=.68879,
-                       data_hash="55849d1b", samples_per_s=34.8,
-                       display=lambda text: print(text, file=buf), color=rank == 0)
+     step_data = info.end(38126, info.measure_window([]), global_counts=(88, 40, 0))
+     tqdm_mock = Mock()
+     exec(display_code, dict(
+      rank=rank, logger=logger, data_step_info=info, step_data=step_data, progress=None, tqdm=tqdm_mock,
+      step=38126, max_steps=6944912, samples_seen=476, throughput_window=deque([(10., 128)]),
+      time=NS(perf_counter=lambda: 20.), loss_value=.193906, lr_now=8e-5, sigma_mean=.68879,
+      console_color=rank == 0, display_step_panel=lambda text: print(text, file=buf),
+      format_data_panel=format_data_panel, log_training_step=log_training_step,
+      last_captions=["fixture"], hashlib=hashlib,
+     ))
+     tqdm_mock.assert_not_called()
      for handler in list(logger.handlers):
       logger.removeHandler(handler)
       handler.close()
@@ -89,25 +105,26 @@ class DataInfo(unittest.TestCase):
     stdout = buf.getvalue()
     self.assertNotIn("DATA_IO step=", stdout)
     self.assertNotIn("SLOW_STEP", stdout)
-    self.assertNotIn("rank=0 step=38020 loss=", stdout)
+    self.assertNotIn("rank=0 step=38126 loss=", stdout)
     if rank == 0:
-     self.assertIn("📊 数据供给 · Step 36,309", stdout)
-     self.assertIn("███░░░ 1/2", stdout)
-     self.assertIn("master / rank 0", stdout)
-     self.assertIn("🚂 训练进度", stdout)
-     self.assertIn("38,020/6,944,912", stdout)
+     self.assertEqual(stdout.count("🚂 训练进度"), 1)
+     self.assertIn("38,126/6,944,912", stdout)
      self.assertIn("0.55%", stdout)
      self.assertIn("34.8 样本/s", stdout)
      self.assertIn("0.193906", stdout)
+     self.assertIn("PFS 88", stdout)
+     self.assertIn("BOS 40", stdout)
+     self.assertIn("全程已训练 476", stdout)
+     self.assertIn("███░░░ 1/2", stdout)
      self.assertIn("\x1b[1;36m", stdout)
     else:
      self.assertEqual(stdout, "")
 
     name = "train.log" if rank == 0 else f"train_rank{rank}.log"
     file_log = (Path(raw_dir) / name).read_text()
-    self.assertIn(f"DATA_IO step=36309 rank={rank}", file_log)
-    self.assertIn(f"SLOW_STEP step=36309 rank={rank}", file_log)
-    self.assertIn(f"rank={rank} step=38020 loss=0.193906 data=55849d1b", file_log)
+    self.assertIn(f"DATA_IO step=38126 rank={rank}", file_log)
+    self.assertIn(f"SLOW_STEP step=38126 rank={rank}", file_log)
+    self.assertIn(f"rank={rank} step=38126 loss=0.193906 data=", file_log)
     self.assertNotIn("\x1b[", file_log)
 
  def test_terminal_color_modes(self):
@@ -125,9 +142,8 @@ class DataInfo(unittest.TestCase):
     self.assertFalse(data_console_color(stream))
 
  def test_global_source_counts_and_run_total_exclude_padding_and_keep_rank_scope(self):
-  display = Mock()
   info = DataStepInfo({"enabled": True}, 0, Mock(), self.stream(),
-                      iter([10., 12., 20., 22.]).__next__, display=display)
+                      iter([10., 12., 20., 22.]).__next__)
   window = [
    ({"pixel_values": [1, 2, 3], "image_paths": ["tar://a/128:100", "bostar://b/256:200"]}, None),
    ({"pixel_values": [4], "_optional_bos_padding": True}, None),
@@ -146,6 +162,6 @@ class DataInfo(unittest.TestCase):
   self.assertEqual(out["global_step_bos_samples"], 0)
   self.assertEqual(out["global_run_pfs_samples"], 28)
   self.assertEqual(out["global_run_bos_samples"], 4)
-  panel = display.call_args.args[0]
+  panel = format_data_panel(out, total=30, loss=.2, lr=.001, sigma_mean=.5, samples_per_s=None, samples_seen=12345)
   self.assertIn("全局本步  PFS 16 · BOS 0 样本", panel)
   self.assertIn("本次启动累计  PFS 28 · BOS 4 · 来源未知 1 样本", panel)

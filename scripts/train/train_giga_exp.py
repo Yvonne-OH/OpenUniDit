@@ -1328,7 +1328,9 @@ def main():
     device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
-    from optimizations.data_step_info import DATA_SOURCES, DataStepInfo, data_console_color, log_training_step
+    from optimizations.data_step_info import (
+        DATA_SOURCES, DataStepInfo, data_console_color, format_data_panel, log_training_step,
+    )
 
     console_color = data_console_color(sys.stderr)
 
@@ -1337,7 +1339,6 @@ def main():
 
     data_step_info = DataStepInfo(
         cfg.get('dataset', {}).get('bos_dataset', {}) or {}, rank, logger, None, device=device,
-        display=display_step_panel, color=console_color,
     )
     if rank == 0:
         logger.info("distributed world_size=%s node_rank=%s global_rank=%s local_rank=%s", os.environ.get("WORLD_SIZE", "1"), os.environ.get("GIGA_NODE_RANK", os.environ.get("NODE_RANK", "0")), os.environ.get("RANK", "0"), os.environ.get("LOCAL_RANK", "0"))
@@ -1741,7 +1742,9 @@ def main():
             logger.info("Text encoder running serially (CUDA CFG dropout)")
 
     data_step_info.stream = data_stream
-    progress = tqdm(total=max_steps, initial=step, disable=rank != 0, dynamic_ncols=True, desc="🚂 stage_1")
+    progress = None
+    if rank == 0 and not data_step_info.enabled:
+        progress = tqdm(total=max_steps, initial=step, dynamic_ncols=True, desc="🚂 stage_1")
     throughput_window = collections.deque()  # (时刻, 累计样本), 60s 滑动窗口算 samples/s
     lookahead = None  # 跨 step 预取缓存: ((batch, fetch_s, read_s), prepared_text), step 边界保持
     while step < max_steps and not getattr(data_stream, "quota_exhausted", False):
@@ -1908,7 +1911,7 @@ def main():
         engine.giga_samples_seen = samples_seen
         loss_value = metric_loss / metric_samples
         sigma_mean = metric_sigma / metric_samples
-        data_step_info.end(step, window_io, global_counts=global_source_counts)
+        step_data = data_step_info.end(step, window_io, global_counts=global_source_counts)
         perf_payload = monitor.end_update(step, lr=lr_now, loss=loss_value,
             grad_norm=engine.get_global_grad_norm() if monitoring_step else None,
             skipped_batches=skipped_this_update, data_requests=data_requests,
@@ -1936,7 +1939,6 @@ def main():
             logger.info("readout step=%d diagnostics=%s", step,
                         json.dumps(readout_payload, sort_keys=True, allow_nan=False))
         if rank == 0:
-            progress.update(1)
             now = time.perf_counter()
             throughput_window.append((now, samples_seen))
             while len(throughput_window) > 2 and (now - throughput_window[0][0]) > 60.0:
@@ -1947,18 +1949,22 @@ def main():
                 ds = samples_seen - throughput_window[0][1]
                 if dt > 1e-6:
                     throughput_value = ds / dt
-                    throughput = f"{throughput_value:.1f}"
-                else:
-                    throughput = "--"
-            else:
-                throughput = "--"
-            progress.set_postfix(loss=f"{loss_value:.5f}", lr=f"{lr_now:.2e}", samples=samples_seen, samples_per_s=throughput)
+            if step_data is not None:
+                display_step_panel(format_data_panel(
+                    step_data, total=max_steps, loss=loss_value, lr=lr_now, sigma_mean=sigma_mean,
+                    samples_per_s=throughput_value, samples_seen=samples_seen, color=console_color,
+                ))
+            elif progress is not None:
+                throughput = "--" if throughput_value is None else f"{throughput_value:.1f}"
+                progress.set_postfix(loss=f"{loss_value:.5f}", lr=f"{lr_now:.2e}",
+                                     samples=samples_seen, samples_per_s=throughput, refresh=False)
+                progress.update(1)
         if step % log_every == 0 or perf_payload:
             data_hash = hashlib.md5("\x1f".join(last_captions).encode("utf-8")).hexdigest()[:8]
             log_training_step(
                 logger, rank, step, max_steps, loss=loss_value, lr=lr_now, sigma_mean=sigma_mean,
                 data_hash=data_hash, samples_per_s=throughput_value if rank == 0 else None,
-                display=display_step_panel, color=console_color,
+                display=None if step_data is not None else display_step_panel, color=console_color,
             )
             if rank == 0 and (wandb_run or swanlab_run):
                 payload = {"train/loss": loss_value, "train/lr": lr_now, "train/sigma_mean": sigma_mean, "train/samples": samples_seen}
@@ -2064,7 +2070,7 @@ def main():
     if tar_usage is not None:
         tar_usage.save(output_dir / "tar_usage", step, rank)
     data_stream.close()
-    if rank == 0:
+    if progress is not None:
         progress.close()
     if wandb_run:
         wandb.finish()
