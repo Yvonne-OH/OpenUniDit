@@ -863,6 +863,16 @@ class _KeptRecordView:
                         self._store.stem[rows].tolist(),
                         self._store.blob_off[rows].tolist()))
 
+    def read_source_ids(self, indices):
+        return self._store.src[self._kept_rows[indices]]
+
+    def bos_plan_columns(self):
+        """Paths for the read-only numeric inputs of the node BOS planner."""
+        arrays = (self._kept_rows, self._store.src, self._store.stem, self._store.blob_off)
+        if all(isinstance(array, np.memmap) for array in arrays):
+            return [str(array.filename) for array in arrays]
+        return None
+
     def read_columns(self, indices):
         """Compact columns for chunked locality planning; no per-row dicts."""
         rows = self._kept_rows[np.asarray(indices, dtype=np.int64)]

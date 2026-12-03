@@ -33,3 +33,22 @@ class DataInfo(unittest.TestCase):
   s=self.stream();logger=Mock();clock=iter([0.,1.,2.,3.]);i=DataStepInfo({'enabled':True},0,logger,s,lambda:next(clock))
   for step in [1,2]:i.begin();i.end(step,[])
   self.assertEqual(sum(c.args[0].startswith('DATA_IO step') for c in logger.info.call_args_list),2)
+
+ def test_slow_step_reports_fetch_and_phases_without_gpu_wait(self):
+  logger=Mock();clock=iter([10.,17.]);info=DataStepInfo({'enabled':True},3,logger,self.stream(),lambda:next(clock))
+  info.begin()
+  info.record_fetch(1.5, .25)
+  with info.phase('dit_forward'):
+   pass
+  pending=Mock()
+  pending.query.return_value=False
+  info._phase_events.append(('backward', Mock(), pending))
+  info.end(42, [])
+  self.assertTrue(logger.info.call_args.args[0].startswith('SLOW_STEP'))
+  import json
+  out=json.loads(logger.info.call_args.args[-1])
+  self.assertEqual(out['fetch_read_s'], .25)
+  self.assertEqual(out['fetch_sync_s'], 1.25)
+  self.assertIn('dit_forward', out['cpu_ms'])
+  self.assertEqual(out['gpu_events_pending'], {'backward': 1})
+  pending.synchronize.assert_not_called()

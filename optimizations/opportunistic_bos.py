@@ -9,7 +9,6 @@ from collections import deque
 from itertools import accumulate
 import copy
 import queue
-import random
 import threading
 import time
 
@@ -38,20 +37,26 @@ def is_optional(data):
     return bool(options.get('enabled',False)) and options.get('mode','pfs_backed')=='pfs_backed'
 
 
-def split_indices(data,mapping):
+def split_indices(data, mapping, include_bos=True):
     records=data.records
     columnar=hasattr(records,'sources_table') and hasattr(records,'read_columns')
     if columnar:
         bos_source=np.asarray([str(name).startswith('bos:') for name in records.sources_table()],dtype=bool)
+    read_source_ids = getattr(records, 'read_source_ids', None)
+    dtype = np.int32 if len(records) <= 2**31 else np.int64
     pfs,bos={},{}
     for bucket,values in mapping.items():
         local,remote=[],[]
         for start in range(0,len(values),262144):
-            indices=np.asarray(values[start:start+262144],dtype=np.int64)
-            mask=bos_source[records.read_columns(indices)[0]] if columnar else np.asarray([
-                records[int(i)]['image_path'].startswith('bostar://') for i in indices],dtype=bool)
+            indices = np.asarray(values[start:start+262144], dtype=dtype)
+            if columnar:
+                source_ids = read_source_ids(indices) if read_source_ids else records.read_columns(indices)[0]
+                mask = bos_source[source_ids]
+            else:
+                mask = np.asarray([records[int(i)]['image_path'].startswith('bostar://')
+                                   for i in indices], dtype=bool)
             if (~mask).any():local.append(indices[~mask])
-            if mask.any():remote.append(indices[mask])
+            if include_bos and mask.any():remote.append(indices[mask])
         if local:pfs[bucket]=np.concatenate(local)
         if remote:bos[bucket]=np.concatenate(remote)
     return pfs,bos
@@ -63,22 +68,27 @@ class UniqueBosSampler(BucketBatchSampler):
         return {k:len(v)//(self._batch_size_for_bucket(k)*self.world_size)
                 for k,v in self.bucket_indices.items() if self._weight_value(k)>0}
     def __len__(self):return sum(self._counts().values())
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, packed_indices=True, **kwargs)
+        self.node_plan = None
+
+    def seed_for_epoch(self, epoch):
+        return self.seed + epoch if self.randomize_order_on_start else self.seed
+
     def __iter__(self):
-        seed = self.seed + self.epoch if self.randomize_order_on_start else self.seed
-        rng = random.Random(seed)
-        # Keep the original shuffle and request IDs while avoiding a Python
-        # object per BOS sample and per batch in every training rank.
-        pools = {key: np.array(values, dtype=np.int64, copy=True)
-                 for key, values in self.bucket_indices.items()}
-        for pool in pools.values():
-            rng.shuffle(pool)
-        if self.tar_locality_order is not None:
-            self._activate_tar_locality(pools, dict.fromkeys(pools, 0), seed)
         counts = self._counts()
         keys = list(counts)
         starts = [0, *accumulate(counts.values())]
-        order = np.arange(starts[-1], dtype=np.int64)
-        rng.shuffle(order)
+        if self.node_plan is not None:
+            pools, order = self.node_plan
+        else:
+            from data.samplers.bos_epoch_plan import build_arrays
+            sizes = {key: self._batch_size_for_bucket(key) for key in self.bucket_indices}
+            arrays = build_arrays(self.bucket_indices, sizes, starts[-1], self.world_size,
+                                  self.seed_for_epoch(self.epoch), self.tar_locality_order,
+                                  self.sort_keys_fn, self._tar_read_columns_fn)
+            pools = {key: next(arrays)[1] for key in self.bucket_indices}
+            order = next(arrays)[1]
         for ordinal in order[self.start_batch:]:
             bucket = bisect_right(starts, ordinal) - 1
             key = keys[bucket]
@@ -107,7 +117,7 @@ class IndependentQuotaSampler:
             setattr(self,name,getattr(self.pfs,name))
         self.tar_locality_order=None
         # PFS fallback candidates must never include an unready BOS image.
-        self.pfs_mode_indices=split_indices(data,getattr(data,'mode_bucket_indices',data.bucket_indices))[0]
+        self.pfs_mode_indices = split_indices(data, getattr(data, 'mode_bucket_indices', data.bucket_indices), include_bos=False)[0]
     def __len__(self):return len(self.pfs)+len(self.bos)
     def set_start_batch(self,offset,epoch=0):self.start_batch=offset;self.epoch=epoch
     def configure_tar_locality(self,policy,read_columns_fn=None):

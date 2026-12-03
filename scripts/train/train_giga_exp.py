@@ -1327,7 +1327,7 @@ def main():
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
     from optimizations.data_step_info import DataStepInfo
-    data_step_info = DataStepInfo(cfg.get('dataset', {}).get('bos_dataset', {}) or {}, rank, logger, None)
+    data_step_info = DataStepInfo(cfg.get('dataset', {}).get('bos_dataset', {}) or {}, rank, logger, None, device=device)
     if rank == 0:
         logger.info("distributed world_size=%s node_rank=%s global_rank=%s local_rank=%s", os.environ.get("WORLD_SIZE", "1"), os.environ.get("GIGA_NODE_RANK", os.environ.get("NODE_RANK", "0")), os.environ.get("RANK", "0"), os.environ.get("LOCAL_RANK", "0"))
     checkpoint_dir = output_dir / "checkpoints" / "state"
@@ -1678,7 +1678,7 @@ def main():
         logger.info("✅ compile warmup 结束 (耗时 %.0fs)", time.time() - warm_state["t0"])
     @torch.no_grad()
     def encode_captions(captions, cursor):
-        with monitor.phase("text_encode"):
+        with monitor.phase("text_encode"), data_step_info.phase("text_encode"):
             prompts = [str(c).strip() or tokenizer.eos_token for c in captions]
             drop = [False] * len(prompts)
             cfg_dropout = float(cfg["training"].get("cfg_dropout", 0.0))
@@ -1712,7 +1712,10 @@ def main():
         batch = next_training_batch(data_stream, device, logger, next_step, index, pending,
                                     allow_empty=0 < index < grad_accum)
         cursor = (data_stream.epoch, data_stream.batch_offset)
-        return batch, cursor, time.perf_counter() - started, data_stream.last_fetch_seconds
+        wall = time.perf_counter() - started
+        read = data_stream.last_fetch_seconds
+        data_step_info.record_fetch(wall, read)
+        return batch, cursor, wall, read
 
     text_stream = None
     if cfg["training"].get("prefetch_text_encoding", False):
@@ -1799,7 +1802,7 @@ def main():
             last_captions = captions
             with torch.no_grad():
                 # Wan 官方约定: encode 后标准化 z_norm = (z - mean) * latents_std_inv
-                with monitor.phase("vae"):
+                with monitor.phase("vae"), data_step_info.phase("vae"):
                     latents = (vae.encode(pixels.to(dtype)).latent_dist.sample() - latents_mean) * latents_std_inv
                 if prepared_text is None:
                     text, mask, cfg_dropped = encode_captions(captions, cursor)
@@ -1809,6 +1812,7 @@ def main():
                     text, mask, cfg_dropped = prepared_text
                     text.record_stream(train_stream)
                     mask.record_stream(train_stream)
+            data_step_info.record_shape(pixels, text.shape[1])
             sigma = torch.rand(latents.shape[0], device=device)
             sigma = sigma * cfg["scheduler"]["shift"] / (1 + (cfg["scheduler"]["shift"] - 1) * sigma)
             noise = torch.randn_like(latents)
@@ -1823,7 +1827,7 @@ def main():
                     next_input = next_request[:2]
                 if next_input is not None:
                     text_stream.wait_stream(torch.cuda.current_stream(device))
-            with monitor.phase("dit_forward"):
+            with monitor.phase("dit_forward"), data_step_info.phase("dit_forward"):
                 pred = engine(xt.to(dtype), sigma * 1000, text, mask)
             diff_sq = (pred.float() - (noise - latents).float()).square()
             per_sample_loss = diff_sq.flatten(1).mean(1)
@@ -1842,14 +1846,14 @@ def main():
                     prepared_text = encode_captions(next_batch["captions"], next_cursor)
             if next_request is not None:
                 lookahead = next_request, prepared_text
-            with monitor.phase("backward"):
+            with monitor.phase("backward"), data_step_info.phase("backward"):
                 engine.backward(loss)
             # Gather on all ranks, only at the sampled accumulation boundary.
             sample_readout = (monitor.mhc_enabled and monitoring_step
                               and engine.is_gradient_accumulation_boundary())
             readout_before = capture_readout_before_step(engine.module.readout) if sample_readout else None
             # Advance DeepSpeed's micro-step counter after every successful backward.
-            with monitor.phase("optimizer"):
+            with monitor.phase("optimizer"), data_step_info.phase("optimizer"):
                 engine.step()
             if tar_usage is not None and not padding:
                 tar_usage.record_batch(batch)
@@ -1874,8 +1878,9 @@ def main():
         # Per-bin .item() calls otherwise create a series of tiny CUDA launches
         # and host round trips at every logged update.
         global_metrics = torch.cat((micro_metrics, micro_bucket_sums, micro_bucket_counts))
-        dist.all_reduce(global_metrics)
-        global_metrics = global_metrics.tolist()
+        with data_step_info.phase("metric_sync", gpu=False):
+            dist.all_reduce(global_metrics)
+            global_metrics = global_metrics.tolist()
         metric_loss, metric_sigma, metric_samples = global_metrics[:3]
         bucket_sums = global_metrics[3:3 + SIGMA_BUCKETS]
         bucket_counts = global_metrics[3 + SIGMA_BUCKETS:]

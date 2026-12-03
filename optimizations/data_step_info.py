@@ -1,4 +1,5 @@
-"""Per-rank, per-update data telemetry. No I/O, tensor sync or collectives."""
+"""Per-rank data and slow-step telemetry without extra synchronization."""
+from contextlib import contextmanager
 import json
 import time
 
@@ -18,6 +19,7 @@ def buffer_state(stream):
     dispatcher = getattr(secondary, '_dispatcher', None)
     stats = dict(dispatcher.stats) if dispatcher is not None else {}
     prefetch = getattr(dispatcher, 'prefetcher', None)
+    plan = getattr(secondary, '_epoch_plan', None)
     download = dict(prefetch.stats) if prefetch is not None else {}
     return {
         'pfs_warm_batches': len(getattr(primary, '_warm_buffer', ())),
@@ -26,6 +28,7 @@ def buffer_state(stream):
         'bos_decoded_queue_batches': _qsize(getattr(stream, '_bos_queue', None)),
         'bos_decoded_queue_capacity': getattr(getattr(stream, '_bos_queue', None), 'maxsize', None),
         'bos_decoded_pending_batches': int(getattr(stream, '_bos_pending', None) is not None) if optional else None,
+        'bos_plan_state': getattr(plan, 'state', None),
         'bos_dispatch_pending_batches': stats.get('pending_batches'),
         'bos_ready_blocks': stats.get('ready_blocks'),
         'bos_reserved_mib': round(stats['reserved_bytes']/2**20, 2) if 'reserved_bytes' in stats else None,
@@ -43,9 +46,10 @@ def buffer_state(stream):
 
 
 class DataStepInfo:
-    def __init__(self, config, rank, logger, stream, clock=time.monotonic):
+    def __init__(self, config, rank, logger, stream, clock=time.monotonic, device=None):
         self.enabled = bool(config.get('enabled', False))
         self.rank, self.logger, self.stream, self.clock = rank, logger, stream, clock
+        self.device = device if getattr(device, 'type', None) == 'cuda' else None
         mode = config.get('async_prefetch', {}).get('mode', 'pfs_backed') if config.get('async_prefetch', {}).get('enabled') else 'synchronous'
         logger.info('========== BOS DATA %s | rank=%d mode=%s sources=%d caption_mode=%s ==========',
                     'ENABLED' if self.enabled else 'DISABLED', rank, mode if self.enabled else 'PFS_ONLY',
@@ -59,6 +63,57 @@ class DataStepInfo:
         if self.enabled:
             self.start = self.clock()
             self.before = buffer_state(self.stream)['bos_completed_block_bytes_total']
+            self._phase_cpu = {}
+            self._phase_events = []
+            self._fetch_read = self._fetch_sync = 0.
+            self._micro_shapes = []
+
+    def record_fetch(self, wall, read):
+        if self.enabled:
+            self._fetch_read += read
+            self._fetch_sync += max(0., wall - read)
+
+    def record_shape(self, pixels, padded_text_tokens):
+        if self.enabled:
+            self._micro_shapes.append([list(pixels.shape), int(padded_text_tokens)])
+
+    @contextmanager
+    def phase(self, name, gpu=True):
+        if not self.enabled:
+            yield
+            return
+        started = time.perf_counter()
+        if gpu and self.device is not None:
+            import torch
+            start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            start.record()
+        else:
+            start = end = None
+        try:
+            yield
+        finally:
+            if end is not None:
+                end.record()
+                self._phase_events.append((name, start, end))
+            self._phase_cpu[name] = self._phase_cpu.get(name, 0.) + time.perf_counter() - started
+
+    def _log_slow(self, step, elapsed, result):
+        # The training loop already waits for reduced loss via .tolist().
+        # A phase that is still outstanding is reported without waiting on it.
+        gpu_ms = {}
+        pending = {}
+        for name, start, end in self._phase_events:
+            if end.query():
+                gpu_ms[name] = gpu_ms.get(name, 0.) + start.elapsed_time(end)
+            else:
+                pending[name] = pending.get(name, 0) + 1
+        values = dict(step=step, rank=self.rank, wall_s=round(elapsed, 4),
+                      fetch_read_s=round(self._fetch_read, 4), fetch_sync_s=round(self._fetch_sync, 4),
+                      cpu_ms={k: round(v*1000, 2) for k, v in self._phase_cpu.items()},
+                      gpu_ms={k: round(v, 2) for k, v in gpu_ms.items()}, gpu_events_pending=pending,
+                      micro_shapes=self._micro_shapes, bos_samples=result['bos_samples'],
+                      pfs_samples=result['pfs_samples'], bos_plan_state=result['bos_plan_state'])
+        self.logger.info('SLOW_STEP step=%d rank=%d %s', step, self.rank, json.dumps(values, sort_keys=True))
 
     def end(self, step, window):
         if not self.enabled:
@@ -100,4 +155,6 @@ class DataStepInfo:
                                             if completed is not None and self.before is not None else None),
                       **state)
         self.logger.info('DATA_IO step=%d rank=%d BOS=ENABLED %s', step, self.rank, json.dumps(result, sort_keys=True))
+        if elapsed >= 5.:
+            self._log_slow(step, elapsed, result)
         return result

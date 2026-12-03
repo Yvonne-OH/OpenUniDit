@@ -234,9 +234,10 @@ class BlockPrefetcher:
 
 class ReadyDispatcher:
     """Single producer owns the prefetch ledger; main thread only releases tags."""
-    def __init__(self, requests, specs_fn, jobs, prefetcher, options, workers):
+    def __init__(self, requests, specs_fn, jobs, prefetcher, options, workers, prepare=None):
         self.requests, self.specs_fn, self.jobs = iter(requests), specs_fn, jobs
         self.prefetcher, self.options, self.workers = prefetcher, options, workers
+        self.prepare = prepare
         self.stop = threading.Event()
         self.releases = queue.Queue()
         self.error = None
@@ -256,6 +257,8 @@ class ReadyDispatcher:
                 # Linux niceness is per thread. Planning must yield CPU to the
                 # training thread and to the PFS worker processes.
                 os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+            if self.prepare is not None:
+                self.prepare(self.stop)
             self._dispatch()
         except Exception as exc:
             self.error = exc if isinstance(exc, PrefetchFailure) else PrefetchFailure(

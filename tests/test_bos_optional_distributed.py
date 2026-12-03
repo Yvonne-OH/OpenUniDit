@@ -3,6 +3,7 @@ import ast
 import datetime
 import json
 import logging
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -13,6 +14,9 @@ import torch.multiprocessing as mp
 
 
 def worker(rank,path):
+    # torchrun sets this in production. Without it, the slow fixture rank can
+    # reserve the whole test cache before the healthy rank can reserve a batch.
+    os.environ["LOCAL_WORLD_SIZE"] = "2"
     torch.set_num_threads(1)
     dist.init_process_group('gloo',init_method='file://'+path+'/store',rank=rank,world_size=2,
                             timeout=datetime.timedelta(seconds=40))

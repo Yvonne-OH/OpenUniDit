@@ -166,8 +166,18 @@ class BosReadyDataStream(ReadyDataStream):
         dispatch_options = dict(self.options)
         if node_service:
             dispatch_options['lookahead_batches'] = min(dispatch_options.get('lookahead_batches', 8), 8)
-        self._dispatcher = ReadyDispatcher(requests, self.data.bos_prefetch_specs, self._jobs,
-                                           prefetcher, dispatch_options, workers)
+        self._epoch_plan = None
+        if node_service and hasattr(self.sampler, 'seed_for_epoch') and getattr(self.data, 'index_fingerprint', None):
+            from optimizations.shared_bos_plan import SharedBosPlan
+            columns = getattr(self.data.records, 'bos_plan_columns', lambda: None)()
+            if columns is not None or self.sampler.tar_locality_order is None:
+                self.sampler.node_plan = None
+                self._epoch_plan = SharedBosPlan(self.sampler, base, self.signature, self.cursor.epoch,
+                                                 columns or [], self.logger)
+        self._dispatcher = ReadyDispatcher(
+            requests, self.data.bos_prefetch_specs, self._jobs, prefetcher, dispatch_options, workers,
+            prepare=self._epoch_plan.prepare if self._epoch_plan is not None else None,
+        )
         self.iterator = _ReleasedIterator(self,raw)
         self._dispatcher.start()
         self.logger.info('BOS async ready dispatch: epoch=%d lookahead=%d scheduler=%s cache_bytes=%d',
