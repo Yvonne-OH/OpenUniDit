@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from itertools import zip_longest
 import json
+import math
 import os
 import time
 from typing import NamedTuple
@@ -13,6 +14,14 @@ QUEUE_METRICS = (
     'bos_decoded_queue_batches',
     'bos_decoded_queue_capacity',
     'bos_decoded_pending_batches',
+)
+RECOVERY_METRICS = ('bos_deferred_batches_total', 'bos_producer_restarts_total', 'bos_degraded_ranks')
+RANK0_CACHE_METRICS = (
+    'bos_cache_fill_mib_s',
+    'bos_reserved_mib',
+    'bos_cache_capacity_mib',
+    'bos_retry_rounds_total',
+    'bos_recovery_wait_s',
 )
 
 
@@ -159,6 +168,34 @@ def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_h
     if rank == 0 and display is not None:
         lines = _training_lines(step, total, loss, lr, sigma_mean, samples_per_s, color)
         display('\n'.join((*lines, *_sigma_lines(sigma_payload, color))))
+
+
+def data_supply_metrics(state, total_steps):
+    """Export the panel's numeric metrics with their original rank scope."""
+    if state is None:
+        return {}
+    keys = {'update_wall_s': 'update_wall_s'}
+    for source in DATA_SOURCES:
+        for period in ('step', 'run'):
+            key = f'global_{period}_{source}_samples'
+            keys[key] = key
+    for source in ('pfs', 'bos'):
+        for unit in ('samples_s', 'logical_mib_s'):
+            key = f'global_{source}_{unit}'
+            keys[key] = key
+    for metric in (*QUEUE_METRICS, *RECOVERY_METRICS):
+        key = f'global_{metric}'
+        keys[key] = key
+    keys.update({key: f'{key}_rank0' for key in RANK0_CACHE_METRICS})
+    metrics = {}
+    for key, label in keys.items():
+        value = state.get(key)
+        if type(value) in (int, float) and math.isfinite(value):
+            metrics[f'data_supply/{label}'] = value
+    if total_steps > 0:
+        metrics['train/planned_steps'] = total_steps
+        metrics['train/progress_fraction'] = state['step'] / total_steps
+    return metrics
 
 
 def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samples_seen,

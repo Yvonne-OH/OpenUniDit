@@ -1329,7 +1329,7 @@ def main():
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
     from optimizations.data_step_info import (
-        DataStepInfo, data_console_color, format_data_panel, log_training_step,
+        DataStepInfo, data_console_color, data_supply_metrics, format_data_panel, log_training_step,
     )
 
     console_color = data_console_color(sys.stderr)
@@ -1994,7 +1994,7 @@ def main():
                 if wandb_run:
                     _safe_log(wandb, wandb_run, payload, step)
                 if swanlab_run:
-                    _safe_log(swanlab, swanlab_run, payload, step)
+                    _safe_log(swanlab, swanlab_run, {**payload, **data_supply_metrics(step_data, max_steps)}, step)
         if "training_profiler" in locals():
             training_profiler.end_update()
         fixed_due = (cfg["validation"].get("enabled", True)

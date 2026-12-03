@@ -12,7 +12,9 @@ import tempfile
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
-from optimizations.data_step_info import DataStepInfo, data_console_color, format_data_panel, log_training_step
+from optimizations.data_step_info import (
+ DataStepInfo, data_console_color, data_supply_metrics, format_data_panel, log_training_step,
+)
 class DataInfo(unittest.TestCase):
  def stream(self):
   self.download={};self.stats={'reserved_bytes':2**20,'ready_blocks':1,'pending_batches':2}
@@ -205,6 +207,48 @@ class DataInfo(unittest.TestCase):
   self.assertIn("PFS · 全局  16 样本 · 8.00 样本/s · — MiB/s", panel)
   self.assertIn("BOS · 全局  0 样本 · 0.00 样本/s · 0.00 MiB/s", panel)
   self.assertIn("本次启动累计  PFS 28 · BOS 4 · 来源未知 1 样本", panel)
+
+ def test_swanlab_logs_data_supply_on_existing_training_update(self):
+  source = Path(__file__).resolve().parents[1] / "scripts/train/train_giga_exp.py"
+  tree = ast.parse(source.read_text())
+  main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+  loop = next(n for n in main.body if isinstance(n, ast.While) and "step < max_steps" in ast.unparse(n.test))
+  log_update = next(n for n in loop.body if isinstance(n, ast.If) and "step % log_every" in ast.unparse(n.test))
+  rank_zero_log = next(n for n in log_update.body if isinstance(n, ast.If) and
+                       ast.unparse(n.test) == "rank == 0 and (wandb_run or swanlab_run)")
+  swanlab_log = next(n for n in rank_zero_log.body if isinstance(n, ast.If) and ast.unparse(n.test) == "swanlab_run")
+  code = compile(ast.Module(body=[swanlab_log], type_ignores=[]), str(source), "exec")
+  swanlab, run, safe_log = object(), object(), Mock()
+  payload = {"train/loss": .259822, "train/samples": 234496}
+  state = dict(step=458, update_wall_s=4.48, global_step_pfs_samples=0, global_step_bos_samples=512,
+               global_run_pfs_samples=67944, global_run_bos_samples=166552, global_bos_samples_s=114.24,
+               global_bos_logical_mib_s=61.8, global_bos_decoded_queue_batches=478,
+               global_bos_decoded_queue_capacity=512, global_pfs_worker_queue_batches_approx=None,
+               global_pfs_logical_mib_s=float("nan"), bos_cache_fill_mib_s=1.06,
+               bos_reserved_mib=21, bos_cache_capacity_mib=2048, bos_samples=16)
+  scope = dict(swanlab=swanlab, swanlab_run=run, _safe_log=safe_log, payload=payload,
+               data_supply_metrics=data_supply_metrics, step=458, max_steps=1921605)
+  exec(code, dict(scope, step_data=state))
+  safe_log.assert_called_once_with(swanlab, run, {
+   **payload,
+   "train/planned_steps": 1921605,
+   "train/progress_fraction": 458 / 1921605,
+   "data_supply/update_wall_s": 4.48,
+   "data_supply/global_step_pfs_samples": 0,
+   "data_supply/global_step_bos_samples": 512,
+   "data_supply/global_run_pfs_samples": 67944,
+   "data_supply/global_run_bos_samples": 166552,
+   "data_supply/global_bos_samples_s": 114.24,
+   "data_supply/global_bos_logical_mib_s": 61.8,
+   "data_supply/global_bos_decoded_queue_batches": 478,
+   "data_supply/global_bos_decoded_queue_capacity": 512,
+   "data_supply/bos_cache_fill_mib_s_rank0": 1.06,
+   "data_supply/bos_reserved_mib_rank0": 21,
+   "data_supply/bos_cache_capacity_mib_rank0": 2048,
+  }, 458)
+  safe_log.reset_mock()
+  exec(code, dict(scope, step_data=None))
+  safe_log.assert_called_once_with(swanlab, run, payload, 458)
 
  def test_pfs_only_summary_gets_sigma_without_another_console_write(self):
   logger, display = Mock(), Mock()
