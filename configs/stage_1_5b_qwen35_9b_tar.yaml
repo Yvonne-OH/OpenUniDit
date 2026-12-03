@@ -238,6 +238,7 @@ dataset:
       mode: pfs_backed
       node_shared_cache: true  # 2026-12-03: node-scoped cache; BOS remains disabled
       download_concurrency_per_node: 2
+      read_range: image  # Fetch the selected image bytes; both captions share the cache entry.
       lookahead_batches: 128
       ready_queue_batches: 4
       decoded_queue_batches: 16  # Per rank, decoded CPU batches ready for training.

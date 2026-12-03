@@ -17,7 +17,7 @@ from pathlib import Path
 import queue
 import time
 
-from .resilient import block_key, read_sample
+from .resilient import block_key, cache_range_spec, read_sample
 from .bos import BosReadError
 
 
@@ -138,7 +138,8 @@ class BlockPrefetcher:
     def admit(self, tag, specs):
         if tag in self.requests:
             return True
-        unique = {block_key(spec): spec for spec in specs}
+        ranges = (cache_range_spec(spec, self.runtime) for spec in specs)
+        unique = {block_key(spec): spec for spec in ranges}
         # Admit whole batches, never accumulate partial batches that deadlock
         # while all memory is pinned and no complete batch can be decoded.
         required = sum(spec['block_size'] for spec in unique.values())

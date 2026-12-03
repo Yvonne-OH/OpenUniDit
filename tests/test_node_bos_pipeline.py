@@ -7,13 +7,32 @@ from data.sdk.async_cache import new_cache, remove_cache
 from data.sdk.node_cache import NodeCache
 from data.sdk.node_download import NodeDownloadClient
 from data.sdk.resilient import block_key
-from test_bos_optional import Tests
+from test_bos_optional import MixedDataset, Tests
 
 
 class NodePipeline(Tests):
     def setUp(self):
         super().setUp()
         self.cfg['async_prefetch']['node_shared_cache'] = True
+
+    def test_exact_image_range_decodes_both_captions_with_one_get(self):
+        class PairedCaptions(MixedDataset):
+            def bos_prefetch_specs(self, indices):
+                return [self.spec for index in indices if index in self.bos]
+
+        self.cfg['async_prefetch']['read_range'] = 'image'
+        # The containing extent would exceed the cache and the HTTP fixture's
+        # content range. Both caption records point to one smaller image.
+        spec = dict(self.spec, block_size=len(self.blob)*3)
+        stream = self.stream(PairedCaptions(self.cfg, spec, pfs=8, bos=2))
+        deadline = time.monotonic()+10
+        while stream._bos_queue.empty() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(stream._bos_queue.empty(), stream._bos_error)
+        values = [sample for batch in self.drain(stream) for sample in batch['values']]
+        self.assertEqual(sorted(values), list(range(10)))
+        self.assertEqual(self.network['calls'], 1)
+        self.assertEqual(stream.summary()['unconsumed_bos_batches'], 0)
 
     def test_node_pool_is_shared_and_deduplicates_requests(self):
         root = Path(self.cfg['cache_dir'])

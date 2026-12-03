@@ -28,6 +28,8 @@ def validate_runtime(cfg):
     if options.get('enabled', False):
         if options.get('mode','pfs_backed') not in ('pfs_backed','fixed_quota'):
             raise ValueError('Invalid BOS async_prefetch.mode')
+        if options.get('read_range', 'block') not in ('block', 'image'):
+            raise ValueError('Invalid BOS async_prefetch.read_range')
         concurrency=options.get('download_concurrency_per_node',2)
         if type(concurrency) is not int or concurrency<=0:
             raise ValueError('Invalid BOS optional download concurrency')
@@ -197,8 +199,21 @@ def _read_block(reader, spec, cfg, deadline, on_retry=None):
     return chunks[0] if len(chunks) == 1 else b''.join(chunks)
 
 
+def cache_range_spec(spec, runtime):
+    """Select the cache range at runtime without changing the dataset index."""
+    options = runtime.get('async_prefetch', {})
+    if not options.get('enabled', False) or options.get('read_range') != 'image':
+        return spec
+    start, size = spec['offset'], spec['size']
+    if size <= 0 or start < spec['block_offset'] or start + size > spec['block_offset'] + spec['block_size']:
+        raise ValueError('Image range is outside its BOS block')
+    # Long and short captions for the same image continue to share one key.
+    return dict(spec, block_offset=start, block_size=size)
+
+
 def read_sample(spec,deadline=float('inf')):
     cfg=spec['runtime']
+    spec = cache_range_spec(spec, cfg)
     if cfg.get('node_cache_dir') and not cfg.get('cache_only', False):
         from .node_cache import NodeCache
         return NodeCache(cfg).read_and_pin(spec, min(deadline,time.monotonic()+cfg.get('retry_budget_seconds',40)))
