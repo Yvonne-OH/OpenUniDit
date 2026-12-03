@@ -7,6 +7,12 @@ from typing import NamedTuple
 
 
 DATA_SOURCES = ('pfs', 'bos', 'unknown')
+QUEUE_METRICS = (
+    'pfs_worker_queue_batches_approx',
+    'bos_decoded_queue_batches',
+    'bos_decoded_queue_capacity',
+    'bos_decoded_pending_batches',
+)
 
 
 class WindowConsumption(NamedTuple):
@@ -114,26 +120,27 @@ def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_h
 
 
 def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samples_seen, color=False):
-    """Show training progress, global consumption and local queues for one step."""
+    """Show global consumption and queue totals with the local downloader status."""
     def paint(text, code):
         return _paint(text, code, color)
 
     def lane(name):
-        return (f"{state[f'{name}_samples']:>3} 样本 · "
-                f"{state[f'{name}_samples_s']:.2f} 样本/s · "
-                f"{_format_value(state[f'{name}_logical_mib_s'], '.2f')} MiB/s")
+        return (f"{state[f'global_step_{name}_samples']:,} 样本 · "
+                f"{state[f'global_{name}_samples_s']:.2f} 样本/s · "
+                f"{_format_value(state[f'global_{name}_logical_mib_s'], '.2f')} MiB/s")
 
     wall = state['update_wall_s']
     duration = paint(f'{wall:.2f} 秒/步', '1;33' if wall >= 5. else '1;36')
-    pfs_queue = _format_value(state['pfs_worker_queue_batches_approx'], ',d')
+    pfs_queue = _format_value(state['global_pfs_worker_queue_batches_approx'], ',d')
     if pfs_queue != '—':
         pfs_queue = f'≈{pfs_queue} 批'
-    pfs_label = paint('🟩 PFS · rank 0', '1;32')
-    bos_label = paint('🟦 BOS · rank 0', '1;34')
-    ready = _meter(state['bos_decoded_queue_batches'], state['bos_decoded_queue_capacity'])
-    pending = state['bos_decoded_pending_batches']
-    staged = f' + {pending} 批待取' if pending else ''
-    bos_queue = paint(ready, '1;34' if state['bos_decoded_queue_batches'] else '90')
+    pfs_label = paint('🟩 PFS · 全局', '1;32')
+    bos_label = paint('🟦 BOS · 全局', '1;34')
+    ready_count = state['global_bos_decoded_queue_batches']
+    ready = _meter(ready_count, state['global_bos_decoded_queue_capacity'])
+    pending = state['global_bos_decoded_pending_batches']
+    staged = f' + {pending:,} 批待取' if pending else ''
+    bos_queue = paint(ready, '1;34' if ready_count else '90')
 
     plan = state['bos_plan_state']
     scheduler = state['bos_download_scheduler']
@@ -156,22 +163,22 @@ def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samp
     retries = state['bos_retry_rounds_total']
     retry_label = paint(f'↻ {retries:,} 次重试', '33' if retries else '90')
     progress, metrics = _training_lines(state['step'], total, loss, lr, sigma_mean, samples_per_s, color)
-    lines = [f"╭─ {progress} · {duration}", f"│ {metrics}"]
-    if 'global_step_pfs_samples' in state:
-        for scope, label in (('step', '🌐 全局本步'), ('run', '🧮 本次启动累计')):
-            counts = {source: state[f'global_{scope}_{source}_samples'] for source in DATA_SOURCES}
-            pfs_count = paint(f"PFS {counts['pfs']:,}", '1;32')
-            bos_count = paint(f"BOS {counts['bos']:,}", '1;34')
-            unknown = f" · 来源未知 {counts['unknown']:,}" if counts['unknown'] else ''
-            lifetime = f"  │ 全程已训练 {samples_seen:,} 样本" if scope == 'step' else ''
-            lines.append(f"│ {label}  {pfs_count} · {bos_count}{unknown} 样本{lifetime}")
-    lines.extend([
-        f"│ {pfs_label}  {lane('pfs')}  │ 队列 {pfs_queue}",
-        f"│ {bos_label}  {lane('bos')}  │ 就绪 {bos_queue}{staged}",
-        f"│ 📦 缓存填充 {fill} MiB/s · 本 rank 预留 {reserved} MiB · 容量上限 {capacity} MiB",
-        f"╰─ {status} · {retry_label}",
+    unknown_step = state['global_step_unknown_samples']
+    unknown_run = state['global_run_unknown_samples']
+    unknown_now = f' · 本步来源未知 {unknown_step:,}' if unknown_step else ''
+    unknown_total = f' · 来源未知 {unknown_run:,}' if unknown_run else ''
+    pfs_total = paint(f"PFS {state['global_run_pfs_samples']:,}", '1;32')
+    bos_total = paint(f"BOS {state['global_run_bos_samples']:,}", '1;34')
+    return '\n'.join([
+        f"╭─ {progress} · {duration}",
+        f"│ {metrics}",
+        f"│ {pfs_label}  {lane('pfs')}  │ 取数后队列 {pfs_queue}",
+        f"│ {bos_label}  {lane('bos')}  │ 取数后就绪 {bos_queue}{staged}",
+        f"│ 🧮 本次启动累计  {pfs_total} · {bos_total}{unknown_total} 样本",
+        f"│ 🌐 全程已训练 {samples_seen:,} 样本{unknown_now}",
+        f"│ 📦 rank 0 缓存填充 {fill} MiB/s · 预留 {reserved} MiB · 容量上限 {capacity} MiB",
+        f"╰─ rank 0 · {status} · {retry_label}",
     ])
-    return '\n'.join(lines)
 
 
 class DataStepInfo:
@@ -186,7 +193,7 @@ class DataStepInfo:
                     len(config.get('sources', ())) if self.enabled else 0, config.get('caption_mode', 'long'),
                     extra={'file_only': rank != 0})
         if self.enabled:
-            logger.info('DATA_IO units: per-rank samples/s and logical encoded MiB/s over update wall time; '
+            logger.info('DATA_IO units: sample and logical encoded MiB rates over update wall time; global fields sum all ranks. '
                         'BOS cache_fill is completed block bytes, NOT wire bandwidth; queue sizes approximate; null=unavailable. '
                         'Counts describe completed training windows, not prefetched examples; each caption counts as a sample.',
                         extra={'file_only': True})
@@ -277,7 +284,23 @@ class DataStepInfo:
                     unknown_bytes[lane] += 1
         return WindowConsumption(counts, sizes, unknown_bytes, padding_batches)
 
-    def end(self, step, window_io, *, global_counts=None):
+    def reduction_input(self, window_io):
+        if window_io is None:
+            return None
+        values = {f'step_{source}_samples': window_io.counts[source] for source in DATA_SOURCES}
+        for source in ('pfs', 'bos'):
+            values[f'{source}_logical_mib'] = window_io.sizes[source] / 2**20
+            values[f'{source}_unknown_size'] = window_io.unknown_bytes[source]
+        # Sample queue depth right after fetching the training window. Mark
+        # unavailable queues explicitly so partial rank data never looks global.
+        state = buffer_state(self.stream)
+        for key in QUEUE_METRICS:
+            value = state[key]
+            values[key] = value or 0
+            values[f'{key}_unavailable'] = int(value is None)
+        return values
+
+    def end(self, step, window_io, *, global_totals=None):
         if window_io is None:
             return None
         counts, sizes, unknown_bytes, padding_batches = window_io
@@ -293,12 +316,20 @@ class DataStepInfo:
                       bos_cache_fill_mib_s=(round(max(0, completed-self.before)/2**20/elapsed, 3)
                                             if completed is not None and self.before is not None else None),
                       **state)
-        if global_counts is not None:
-            for source, count in zip(DATA_SOURCES, global_counts):
-                count = int(count)
+        if global_totals is not None:
+            for source in DATA_SOURCES:
+                count = int(global_totals[f'step_{source}_samples'])
                 self.run_samples[source] += count
                 result[f'global_step_{source}_samples'] = count
                 result[f'global_run_{source}_samples'] = self.run_samples[source]
+            for source in ('pfs', 'bos'):
+                result[f'global_{source}_samples_s'] = round(result[f'global_step_{source}_samples']/elapsed, 2)
+                mib = global_totals[f'{source}_logical_mib']
+                result[f'global_{source}_logical_mib_s'] = (
+                    None if global_totals[f'{source}_unknown_size'] else round(mib/elapsed, 3)
+                )
+            for key in QUEUE_METRICS:
+                result[f'global_{key}'] = None if global_totals[f'{key}_unavailable'] else int(global_totals[key])
         self.logger.info('DATA_IO step=%d rank=%d BOS=ENABLED %s', step, self.rank, json.dumps(result, sort_keys=True),
                          extra={'file_only': True})
         if elapsed >= 5.:

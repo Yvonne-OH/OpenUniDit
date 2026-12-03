@@ -87,7 +87,11 @@ class DataInfo(unittest.TestCase):
      info = DataStepInfo({"enabled": True}, rank, logger, stream, clock)
      info.begin()
      stream._bos_queue.put("decoded")
-     step_data = info.end(38126, info.measure_window([]), global_counts=(88, 40, 0))
+     window_io = info.measure_window([])
+     totals = info.reduction_input(window_io)
+     totals.update(step_pfs_samples=88, step_bos_samples=40, bos_logical_mib=18.,
+                   bos_decoded_queue_batches=9, bos_decoded_queue_capacity=16)
+     step_data = info.end(38126, window_io, global_totals=totals)
      tqdm_mock = Mock()
      exec(display_code, dict(
       rank=rank, logger=logger, data_step_info=info, step_data=step_data, progress=None, tqdm=tqdm_mock,
@@ -114,8 +118,10 @@ class DataInfo(unittest.TestCase):
      self.assertIn("0.193906", stdout)
      self.assertIn("PFS 88", stdout)
      self.assertIn("BOS 40", stdout)
+     self.assertIn("BOS · 全局", stdout)
+     self.assertIn("40 样本 · 6.67 样本/s · 3.00 MiB/s", stdout)
      self.assertIn("全程已训练 476", stdout)
-     self.assertIn("███░░░ 1/2", stdout)
+     self.assertIn("███░░░ 9/16", stdout)
      self.assertIn("\x1b[1;36m", stdout)
     else:
      self.assertEqual(stdout, "")
@@ -151,17 +157,32 @@ class DataInfo(unittest.TestCase):
 
   info.begin()
   measured = info.measure_window(window)
-  out = info.end(9, measured, global_counts=(12, 4, 1))
+  totals = info.reduction_input(measured)
+  totals.update(step_pfs_samples=12, step_bos_samples=4, step_unknown_samples=1,
+                pfs_logical_mib=4, bos_logical_mib=1, pfs_worker_queue_batches_approx=13,
+                pfs_worker_queue_batches_approx_unavailable=0, bos_decoded_queue_batches=2,
+                bos_decoded_queue_capacity=16)
+  out = info.end(9, measured, global_totals=totals)
   self.assertEqual((out["pfs_samples"], out["bos_samples"], out["unknown_source_samples"]), (1, 1, 1))
   self.assertEqual(out["bos_tail_padding_batches"], 1)
   self.assertEqual(out["global_step_pfs_samples"], 12)
   self.assertEqual(out["global_run_bos_samples"], 4)
+  self.assertEqual(out["global_pfs_samples_s"], 6.)
+  self.assertEqual(out["global_pfs_logical_mib_s"], 2.)
+  self.assertEqual(out["global_bos_logical_mib_s"], .5)
+  self.assertEqual(out["global_bos_decoded_queue_batches"], 2)
+  self.assertEqual(out["global_pfs_worker_queue_batches_approx"], 13)
 
   info.begin()
-  out = info.end(10, info.measure_window([]), global_counts=(16, 0, 0))
+  empty = info.measure_window([])
+  totals = info.reduction_input(empty)
+  totals.update(step_pfs_samples=16, pfs_unknown_size=1, pfs_worker_queue_batches_approx=13)
+  out = info.end(10, empty, global_totals=totals)
   self.assertEqual(out["global_step_bos_samples"], 0)
   self.assertEqual(out["global_run_pfs_samples"], 28)
   self.assertEqual(out["global_run_bos_samples"], 4)
   panel = format_data_panel(out, total=30, loss=.2, lr=.001, sigma_mean=.5, samples_per_s=None, samples_seen=12345)
-  self.assertIn("全局本步  PFS 16 · BOS 0 样本", panel)
+  self.assertIsNone(out["global_pfs_worker_queue_batches_approx"])
+  self.assertIn("PFS · 全局  16 样本 · 8.00 样本/s · — MiB/s", panel)
+  self.assertIn("BOS · 全局  0 样本 · 0.00 样本/s · 0.00 MiB/s", panel)
   self.assertIn("本次启动累计  PFS 28 · BOS 4 · 来源未知 1 样本", panel)
