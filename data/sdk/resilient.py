@@ -32,7 +32,7 @@ def validate_runtime(cfg):
         if type(concurrency) is not int or concurrency<=0:
             raise ValueError('Invalid BOS optional download concurrency')
         for key, default in [('lookahead_batches',128), ('ready_queue_batches',4),
-                             ('max_pfs_streak',8), ('max_download_rounds',3)]:
+                             ('decoded_queue_batches',2), ('max_pfs_streak',8), ('max_download_rounds',3)]:
             if type(options.get(key,default)) is not int or options.get(key,default) <= 0:
                 raise ValueError(f'Invalid BOS async_prefetch.{key}')
         if float(options.get('retry_cooldown_seconds',2)) < 0:

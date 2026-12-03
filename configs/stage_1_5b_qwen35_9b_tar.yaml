@@ -240,6 +240,7 @@ dataset:
       download_concurrency_per_node: 2
       lookahead_batches: 128
       ready_queue_batches: 4
+      decoded_queue_batches: 16  # Per rank, decoded CPU batches ready for training.
       max_pfs_streak: 8
       max_download_rounds: 3
       retry_cooldown_seconds: 2

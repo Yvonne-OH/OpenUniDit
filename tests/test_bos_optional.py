@@ -56,6 +56,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(s.summary()['unconsumed_pfs_batches'],0)
         self.assertEqual(len({tuple(b[REQUEST_KEY]) for b in batches}),80)
 
+    def test_configured_decoded_queue_fills_without_consuming_training_quota(self):
+        from optimizations.data_step_info import buffer_state
+        self.cfg['async_prefetch']['decoded_queue_batches'] = 16
+        stream = self.stream(MixedDataset(self.cfg, self.spec, pfs=8, bos=40))
+        before = stream.state_dict()
+        deadline = time.monotonic() + 12
+        while stream._bos_queue.qsize() < 16 and time.monotonic() < deadline:
+            time.sleep(.02)
+        state = buffer_state(stream)
+        self.assertEqual(state['bos_decoded_queue_batches'], 16, stream._bos_error)
+        self.assertEqual(state['bos_decoded_queue_capacity'], 16)
+        self.assertEqual(stream.state_dict(), before)
+        self.assertEqual(state['bos_remaining_batches'], 20)
+
     def test_403_disables_only_bos(self):
         self.network['status']=403
         s=self.stream()

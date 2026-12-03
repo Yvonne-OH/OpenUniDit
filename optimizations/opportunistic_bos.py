@@ -165,7 +165,12 @@ class OptionalBosStream(ReadyDataStream):
                       for s in state.get('future_epochs',())}
         self.last_request=None;self.last_fetch_seconds=0.;self._warm_buffer=deque()
         self.quota_exhausted=False;self._closed=False;self._stop=threading.Event()
-        self._bos_queue=queue.Queue(2);self._bos_pending=None;self._bos_error=None;self._bos_stream=None
+        options = data.bos_config.get('async_prefetch', {})
+        decoded_capacity = options.get('decoded_queue_batches', 2)
+        if type(decoded_capacity) is not int or decoded_capacity <= 0:
+            raise ValueError('Invalid BOS async_prefetch.decoded_queue_batches')
+        self._bos_queue = queue.Queue(decoded_capacity)
+        self._bos_pending=None;self._bos_error=None;self._bos_stream=None
         self._bos_thread=None;self._pfs_stream=None
         if collate_fn is None:
             from data.lmdb_dataset import collate_image_batch
