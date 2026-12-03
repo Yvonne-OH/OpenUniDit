@@ -1,9 +1,12 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import queue
+import threading
 import time
+from urllib.parse import urlsplit
 
-from data.sdk.async_cache import new_cache, remove_cache
+from data.sdk.async_cache import BlockPrefetcher, new_cache, remove_cache
 from data.sdk.node_cache import NodeCache
 from data.sdk.node_download import NodeDownloadClient
 from data.sdk.resilient import block_key
@@ -69,3 +72,90 @@ class NodePipeline(Tests):
             for client, (owner, fd) in zip(clients, owners):
                 client.close()
                 remove_cache(owner, fd)
+
+
+    def test_eight_rank_prefetchers_reach_32_simultaneous_http_requests(self):
+        class Server(ThreadingHTTPServer):
+            request_queue_size = 64
+
+        blob = self.blob
+        count = {"active": 0, "peak": 0, "calls": 0}
+        lock = threading.Lock()
+        ready = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                with lock:
+                    count["active"] += 1
+                    count["calls"] += 1
+                    count["peak"] = max(count["peak"], count["active"])
+                    if count["active"] == 32:
+                        ready.set()
+                try:
+                    if not ready.wait(15):
+                        self.send_error(503)
+                        return
+                    self.send_response(206)
+                    self.send_header("Content-Length", str(len(blob)))
+                    self.send_header("Content-Range", f"bytes 0-{len(blob)-1}/{len(blob)}")
+                    self.end_headers()
+                    self.wfile.write(blob)
+                finally:
+                    with lock:
+                        count["active"] -= 1
+
+        server = Server(("0.0.0.0", 0), Handler)
+        background = threading.Thread(target=server.serve_forever, daemon=True)
+        background.start()
+        root = Path(self.cfg["cache_dir"])
+        root.mkdir()
+        host = urlsplit(self.cfg["connection"]["endpoint"]).hostname
+        runtime = dict(
+            self.cfg, node_cache_dir=str(root / "shared-v1"), node_download_service=True,
+            concurrency_per_node=32, node_download_slots=4, node_cache_bytes=64*len(blob),
+            cache_bytes=6*len(blob), sample_deadline_seconds=30, retry_budget_seconds=25,
+        )
+        runtime["connection"] = dict(self.cfg["connection"],
+                                     endpoint=f"http://{host}:{server.server_port}", timeout=20)
+        owners = [new_cache(root, rank) for rank in range(8)]
+        prefetchers = [BlockPrefetcher(dict(runtime, cache_dir=str(owner)), {})
+                       for owner, _ in owners]
+        stripes = set()
+        try:
+            for rank, prefetcher in enumerate(prefetchers):
+                specs = []
+                for number in range(400):
+                    spec = dict(self.spec, key=f"{rank}-{number}.tar")
+                    stripe = block_key(spec)[:3]
+                    if stripe not in stripes:
+                        stripes.add(stripe)
+                        specs.append(spec)
+                    if len(specs) == 6:
+                        break
+                self.assertEqual(len(specs), 6)
+                self.assertTrue(prefetcher.admit((0, 0), specs))
+            deadline = time.monotonic()+28
+            while time.monotonic() < deadline and not all(p.ready((0, 0)) for p in prefetchers):
+                for p in prefetchers:
+                    p.poll()
+                time.sleep(.01)
+            self.assertTrue(all(p.ready((0, 0)) for p in prefetchers), count)
+            self.assertEqual(count["peak"], 32)
+            self.assertEqual(count["calls"], 48)
+            for p in prefetchers:
+                self.assertEqual(p.stats["peak_download_inflight"], 4)
+                p.release((0, 0))
+            events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(sum(v["event"] == "node_scheduler_started" for v in events), 1)
+            self.assertEqual(max(v["active"] for v in events if v["event"] == "node_scheduler_peak"), 32)
+        finally:
+            ready.set()
+            for prefetcher, (owner, fd) in zip(prefetchers, owners):
+                prefetcher.close()
+                remove_cache(owner, fd)
+            server.shutdown()
+            server.server_close()
+            background.join(timeout=2)

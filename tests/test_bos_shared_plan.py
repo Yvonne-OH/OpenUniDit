@@ -58,6 +58,25 @@ class PlannerTest(unittest.TestCase):
             self.assertEqual(len(starts), 2, "one planner process for each epoch")
 
 
+    def test_reuses_immutable_plan_after_changing_download_pool_size(self):
+        from data.sdk.node_download import job_cache_root
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            old = job_cache_root(base, 2**30, 2)
+            new = job_cache_root(base, 2**30, 32)
+            self.assertNotEqual(old, new)
+            sampler = UniqueBosSampler({"a": np.arange(32, dtype=np.int32)}, batch_size=2)
+            logger = Mock()
+            original = SharedBosPlan(sampler, old, "same-data", 0, [], logger)
+            original.prepare(threading.Event())
+            expected = list(sampler)
+            restarted = SharedBosPlan(sampler, new, "same-data", 0, [], logger)
+            with patch.object(restarted, "_build", side_effect=AssertionError("must reuse cached order")):
+                restarted.prepare(threading.Event())
+            self.assertEqual(restarted.state, "ready")
+            self.assertEqual(list(sampler), expected)
+
+
 class PfsDuringPlanning(fixtures.Tests):
     def test_slow_planner_does_not_block_pfs(self):
         data = fixtures.MixedDataset(self.cfg, self.spec, pfs=24, bos=8)

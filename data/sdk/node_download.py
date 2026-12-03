@@ -1,8 +1,8 @@
 """One BOS download scheduler per training job and node.
 
-Rank dispatchers submit at most one cached-block request each. Only this
-process creates download workers. Requests and replies are private, bounded
-mailboxes in the node's local cache directory.
+Rank dispatchers use a bounded number of request slots. Only this process
+creates download workers. Requests and replies are private mailboxes in the
+node's local cache directory.
 """
 import fcntl
 import hashlib
@@ -53,45 +53,59 @@ def _launch(root, concurrency):
         os.close(fd)
 
 
+def _request_path(owner, slot):
+    suffix = f'-{slot}' if slot else ''
+    return owner / f'download-request{suffix}.json'
+
+
+def _result_path(request):
+    return request.with_name(request.name.replace('download-request', 'download-result', 1))
+
+
 class NodeDownloadClient:
     def __init__(self, owner, concurrency):
         self.owner = Path(owner)
         self.root = self.owner.parent
         self.concurrency = concurrency
         self.request_id = 0
+        self.submitted = {}
         self.child = None
         self.next_check = 0.
 
-    def submit(self, spec):
+    def submit(self, spec, *, slot=0):
         self.request_id += 1
-        self.started = time.time()
-        _write(self.owner / 'download-request.json', [self.request_id, spec])
+        self.submitted[slot] = self.request_id, time.time()
+        _write(_request_path(self.owner, slot), [self.request_id, spec])
 
-    def poll(self):
+    def poll(self, *, slot=0):
         now = time.monotonic()
         if now >= self.next_check:
             self.next_check = now + 1.
             if self.child is None or self.child.poll() is not None:
                 self.child = _launch(self.root, self.concurrency)
+        expected_id, started = self.submitted[slot]
+        request = _request_path(self.owner, slot)
         try:
-            request_id, result = json.loads((self.owner / 'download-result.json').read_text())
-            if request_id == self.request_id:
+            request_id, result = json.loads(_result_path(request).read_text())
+            if request_id == expected_id:
                 return result
         except FileNotFoundError:
             pass
-        # Scheduler death is recoverable: the next election replays the
-        # outstanding mailbox. A locally wedged service cannot stall PFS.
+        # Scheduler death is recoverable: the next election replays its
+        # outstanding slots. A locally wedged service cannot stall PFS.
         try:
             heartbeat = (self.root / 'scheduler-heartbeat').stat().st_mtime
         except FileNotFoundError:
-            heartbeat = self.started
-        if time.time() - max(heartbeat, self.started) > 20.:
-            self.close()
+            heartbeat = started
+        if time.time() - max(heartbeat, started) > 20.:
+            request.unlink(missing_ok=True)
             return False, 'PrefetchDeadline', None
         raise queue.Empty
 
     def close(self):
-        (self.owner / 'download-request.json').unlink(missing_ok=True)
+        for slot in self.submitted:
+            _request_path(self.owner, slot).unlink(missing_ok=True)
+        self.submitted.clear()
         if self.child is not None:
             self.child.poll()
 
@@ -115,6 +129,7 @@ def _serve(root, concurrency):
     last_scheduled = {}
     completed = {}
     sequence = 0
+    peak_active = 0
     idle_since = time.monotonic()
     next_heartbeat = 0.
     heartbeat = root / 'scheduler-heartbeat'
@@ -127,65 +142,80 @@ def _serve(root, concurrency):
                 next_heartbeat = now + 1.
             owners = {p for p in root.glob('async-rank*') if _live_owner(p)}
             last_scheduled = {p: n for p, n in last_scheduled.items() if p in owners}
-            completed = {p: n for p, n in completed.items() if p in owners}
-            occupied = set()
-            for worker, (owner, request_id, _) in list(active.items()):
-                if owner not in owners or not (owner / 'download-request.json').is_file():
+            completed = {p: n for p, n in completed.items() if p.parent in owners}
+            for worker, (request, request_id, _) in list(active.items()):
+                if request.parent not in owners or not request.is_file():
                     worker.close()
                 else:
                     try:
                         result = worker.poll()
                     except queue.Empty:
-                        occupied.add(owner)
                         continue
                     except (OSError, ValueError):
                         worker.close()
                         result = False, 'PrefetchDeadline', None
                     try:
-                        _write(owner / 'download-result.json', [request_id, result])
+                        _write(_result_path(request), [request_id, result])
                     except FileNotFoundError:
                         pass
-                    completed[owner] = request_id
+                    completed[request] = request_id
                 del active[worker]
 
-            busy_blocks = {key for _, _, key in active.values()}
-            for worker in workers:
-                if worker in active:
-                    continue
-                for owner in sorted(owners - occupied, key=lambda p: (last_scheduled.get(p, -1), p)):
-                    try:
-                        request_id, spec = json.loads((owner / 'download-request.json').read_text())
-                    except FileNotFoundError:
-                        continue
-                    if completed.get(owner) == request_id:
-                        continue
-                    if owner not in completed:
-                        try:
-                            prev_id, _ = json.loads((owner / 'download-result.json').read_text())
-                        except FileNotFoundError:
-                            prev_id = None
-                        if prev_id == request_id:
-                            completed[owner] = request_id
+            free = [worker for worker in workers if worker not in active]
+            if free:
+                busy_slots = {request for request, _, _ in active.values()}
+                busy_blocks = {key for _, _, key in active.values()}
+                pending = {}
+                for owner in owners:
+                    ready = []
+                    for request in sorted(owner.glob('download-request*.json')):
+                        if request in busy_slots:
                             continue
-                    key = block_key(spec)
-                    if key in busy_blocks:
-                        continue
+                        try:
+                            request_id, spec = json.loads(request.read_text())
+                        except FileNotFoundError:
+                            continue
+                        if request not in completed:
+                            try:
+                                prev_id, _ = json.loads(_result_path(request).read_text())
+                            except FileNotFoundError:
+                                prev_id = None
+                            completed[request] = prev_id
+                        if completed[request] != request_id:
+                            ready.append((request, request_id, spec, block_key(spec)))
+                    if ready:
+                        pending[owner] = ready
+
+                for worker in free:
+                    choice = None
+                    for owner in sorted(pending, key=lambda p: (last_scheduled.get(p, -1), p)):
+                        found = next((i for i, job in enumerate(pending[owner])
+                                      if job[3] not in busy_blocks), None)
+                        if found is not None:
+                            choice = pending[owner].pop(found)
+                            if not pending[owner]:
+                                del pending[owner]
+                            break
+                    if choice is None:
+                        break
+                    request, request_id, spec, key = choice
                     try:
                         worker.submit(spec)
                     except OSError:
                         worker.close()
                         try:
-                            _write(owner / 'download-result.json', [request_id, [False, 'PrefetchDeadline', None]])
+                            _write(_result_path(request), [request_id, [False, 'PrefetchDeadline', None]])
                         except FileNotFoundError:
                             pass
-                        completed[owner] = request_id
+                        completed[request] = request_id
                     else:
-                        active[worker] = owner, request_id, key
+                        active[worker] = request, request_id, key
                         busy_blocks.add(key)
-                    occupied.add(owner)
-                    last_scheduled[owner] = sequence
+                    last_scheduled[request.parent] = sequence
                     sequence += 1
-                    break
+            if len(active) > peak_active:
+                peak_active = len(active)
+                _event(root, 'node_scheduler_peak', active=peak_active, capacity=concurrency)
             if owners:
                 idle_since = now
             elif now - idle_since > 5.:

@@ -33,10 +33,22 @@ class SharedBosPlan:
         self.error_path = root / f"plan-{key}.error"
         self.state = "waiting"
 
-    def _open(self):
-        pools = {key: np.load(self.target / f"bucket-{i}.npy", mmap_mode="r", allow_pickle=False)
+    def _published_plan(self):
+        if self.target.is_dir():
+            return self.target
+        if self.root.name.startswith("node-download-"):
+            # The download pool size is part of its cache namespace, but does
+            # not change the immutable, dataset-keyed epoch order.
+            for root in self.root.parent.glob("node-download-*"):
+                candidate = root / self.target.name
+                if candidate.is_dir():
+                    return candidate
+        return None
+
+    def _open(self, target):
+        pools = {key: np.load(target / f"bucket-{i}.npy", mmap_mode="r", allow_pickle=False)
                  for i, key in enumerate(self.keys)}
-        order = np.load(self.target / "order.npy", mmap_mode="r", allow_pickle=False)
+        order = np.load(target / "order.npy", mmap_mode="r", allow_pickle=False)
         for key, pool in pools.items():
             if pool.dtype.kind not in "iu" or pool.shape != (len(self.sampler.bucket_indices[key]),):
                 raise PrefetchFailure("Invalid BOS cached epoch pool")
@@ -87,8 +99,9 @@ class SharedBosPlan:
         try:
             with self.lock_path.open("a") as lock_file:
                 while not stop.is_set():
-                    if self.target.is_dir():
-                        self.sampler.node_plan = self._open()
+                    published = self._published_plan()
+                    if published is not None:
+                        self.sampler.node_plan = self._open(published)
                         self.state = "ready"
                         self.logger.info("BOS_PLAN_READY epoch=%d mode=node_mmap seconds=%.2f",
                                          self.epoch, time.monotonic()-start)
@@ -99,7 +112,7 @@ class SharedBosPlan:
                         stop.wait(.25)
                         continue
                     try:
-                        if not self.target.is_dir():
+                        if self._published_plan() is None:
                             # Do not have all ranks retry the same fatal build
                             # immediately. A later launch can retry after cooldown.
                             if self.error_path.exists() and time.time()-self.error_path.stat().st_mtime < 60:

@@ -145,8 +145,10 @@ class BosReadyDataStream(ReadyDataStream):
                            node_cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30)),
                            cache_bytes=int(self._original_runtime.get('cache_bytes',2*2**30)))
         if node_service:
+            concurrency = runtime['concurrency_per_node']
+            slots = (concurrency + local_world - 1) // local_world
             runtime.update(node_download_service=True, node_rank_soft_bytes=budget//local_world,
-                           node_ledger_wait_seconds=.1)
+                           node_ledger_wait_seconds=.1, node_download_slots=slots)
         self.data.bos_config = runtime
         # Fork decoder workers BEFORE starting any dispatcher thread/download
         # process. Their workers only receive READY requests through this queue.
@@ -180,9 +182,9 @@ class BosReadyDataStream(ReadyDataStream):
         )
         self.iterator = _ReleasedIterator(self,raw)
         self._dispatcher.start()
-        self.logger.info('BOS async ready dispatch: epoch=%d lookahead=%d scheduler=%s cache_bytes=%d',
+        self.logger.info('BOS async ready dispatch: epoch=%d lookahead=%d scheduler=%s cache_bytes=%d rank_download_slots=%d',
                          self.cursor.epoch, dispatch_options.get('lookahead_batches', 128),
-                         'node' if node_service else 'rank', runtime['cache_bytes'])
+                         'node' if node_service else 'rank', runtime['cache_bytes'], prefetcher.download_slots)
 
     def _check_dispatcher(self):
         if self._dispatcher.error is not None:

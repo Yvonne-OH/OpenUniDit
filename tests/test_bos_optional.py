@@ -72,13 +72,18 @@ class Tests(unittest.TestCase):
 
     def test_403_disables_only_bos(self):
         self.network['status']=403
+        slots = self.cfg['async_prefetch'].get('download_concurrency_per_node', 2)
         s=self.stream()
         deadline=time.monotonic()+3
         while s._bos_error is None and time.monotonic()<deadline:time.sleep(.02)
         self.assertIsNotNone(s._bos_error)
         values=[i for b in self.drain(s) for i in b['values']]
         self.assertEqual(sorted(values),list(range(40)))
-        self.assertEqual(self.network['calls'],1)
+        self.assertIn('status=403', s._bos_error)
+        # Requests already in flight may finish. A fatal status cannot enqueue
+        # another round or cause PFS to lose a batch.
+        self.assertGreaterEqual(self.network['calls'], 1)
+        self.assertLessEqual(self.network['calls'], slots)
 
     def test_ready_bos_and_exact_pending_resume(self):
         data=MixedDataset(self.cfg,self.spec,pfs=20,bos=8)

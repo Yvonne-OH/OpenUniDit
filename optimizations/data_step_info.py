@@ -55,6 +55,8 @@ def buffer_state(stream):
         'bos_admission_busy_total': download.get('admission_busy', 0),
         'bos_release_busy_total': stats.get('release_busy', 0),
         'bos_download_active': bool(prefetch.active is not None) if prefetch is not None else None,
+        'bos_download_inflight': len(getattr(prefetch, 'inflight', {})) if prefetch is not None else None,
+        'bos_download_slots': getattr(prefetch, 'download_slots', None),
         'bos_retry_rounds_total': download.get('retry_rounds', 0),
         'bos_completed_block_bytes_total': download.get('completed_block_bytes', 0) if prefetch is not None else None,
         'pfs_remaining_batches': getattr(stream, '_pfs_remaining', None),

@@ -237,7 +237,7 @@ dataset:
       # PFS exhausted + no decoded BOS ready => save remaining quotas and finish early.
       mode: pfs_backed
       node_shared_cache: true  # 2026-12-03: node-scoped cache; BOS remains disabled
-      download_concurrency_per_node: 2
+      download_concurrency_per_node: 32  # Node-wide limit; 4 request slots per rank on 8 GPUs.
       read_range: image  # Fetch the selected image bytes; both captions share the cache entry.
       lookahead_batches: 128
       ready_queue_batches: 4

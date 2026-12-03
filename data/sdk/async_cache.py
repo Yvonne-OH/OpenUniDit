@@ -126,14 +126,20 @@ class BlockPrefetcher:
             self.node_cache = NodeCache(runtime)
         self.blocks = {}  # key -> spec, refs, ready, attempts, not_before
         self.requests = {}  # original (epoch, batch) -> referenced block keys
-        self.active = None
-        if runtime.get('node_download_service'):
+        self.inflight = {}  # slot -> requested cache block
+        self.node_download = bool(runtime.get('node_download_service'))
+        self.download_slots = int(runtime.get('node_download_slots', 1)) if self.node_download else 1
+        if self.node_download:
             from .node_download import NodeDownloadClient
             self.download = NodeDownloadClient(self.root, runtime['concurrency_per_node'])
         else:
             self.download = DownloadProcess(worker_target)
         self.closed = False
         self.stats = Counter()
+
+    @property
+    def active(self):
+        return next(iter(self.inflight.values()), None)
 
     def admit(self, tag, specs):
         if tag in self.requests:
@@ -175,7 +181,7 @@ class BlockPrefetcher:
         keys = self.requests.get(tag, ())
         last = [key for key in keys if self.blocks[key]['refs'] == 1]
         for key in last:
-            if not self.blocks[key]['ready'] or self.active == key:
+            if not self.blocks[key]['ready'] or key in self.inflight.values():
                 raise PrefetchFailure('Cannot release an unfinished BOS block')
         # Preserve the complete request if the node ledger is busy.
         if last and self.node_cache is not None:
@@ -189,44 +195,52 @@ class BlockPrefetcher:
             del self.blocks[key]
             self.stats['evicted_blocks'] += 1
 
+    def _finish_download(self, row, outcome, now):
+        ok, code, status = outcome
+        if ok:
+            row['ready'] = True
+            self.stats['downloaded_blocks'] += 1
+            self.stats['completed_block_bytes'] += row['spec']['block_size']
+            return
+        transient = code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'CachePublishFailed', 'TimeoutError'} or status in {408,429,500,502,503,504}
+        exhausted = row['attempts'] >= int(self.options.get('max_download_rounds', 3))
+        optional = self.options.get('mode') == 'pfs_backed'
+        if not transient or (exhausted and not optional):
+            raise PrefetchFailure(f'BOS background download failed: code={code}, status={status}; quota retained')
+        cooldown = float(self.options.get('retry_cooldown_seconds', 2))
+        if exhausted:
+            # Keep optional requests and their reservations during a brief
+            # endpoint outage. PFS can run independently of the cooldown.
+            cooldown = max(30., cooldown)
+            row['attempts'] = 0
+            self.stats['cooldown_rounds'] += 1
+        row['not_before'] = now + cooldown
+        self.stats['retry_rounds'] += 1
+        from .resilient import _event
+        _event(self.root, 'prefetch_retry', code=code, status=status,
+               cooldown_seconds=cooldown, exhausted=exhausted)
+
     def poll(self):
         now = time.monotonic()
-        if self.active is not None:
-            row = self.blocks[self.active]
+        for slot, key in list(self.inflight.items()):
             try:
-                ok, code, status = self.download.poll()
+                outcome = self.download.poll(slot=slot) if self.node_download else self.download.poll()
             except queue.Empty:
-                return
-            if ok:
-                row['ready'] = True
-                self.stats['downloaded_blocks'] += 1
-                self.stats['completed_block_bytes'] += row['spec']['block_size']
+                continue
+            del self.inflight[slot]
+            self._finish_download(self.blocks[key], outcome, now)
+        busy = set(self.inflight.values())
+        candidates = ((key, row) for key, row in self.blocks.items()
+                      if key not in busy and not row['ready'] and row['not_before'] <= now)
+        slots = (slot for slot in range(self.download_slots) if slot not in self.inflight)
+        for slot, (key, row) in zip(slots, candidates):
+            if self.node_download:
+                self.download.submit(row['spec'], slot=slot)
             else:
-                transient = code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'CachePublishFailed', 'TimeoutError'} or status in {408,429,500,502,503,504}
-                exhausted = row['attempts'] >= int(self.options.get('max_download_rounds', 3))
-                optional = self.options.get('mode') == 'pfs_backed'
-                if not transient or (exhausted and not optional):
-                    raise PrefetchFailure(f'BOS background download failed: code={code}, status={status}; quota retained')
-                cooldown = float(self.options.get('retry_cooldown_seconds', 2))
-                if exhausted:
-                    # Optional BOS must not be permanently disabled by a busy
-                    # node admission semaphore or a temporary network outage.
-                    # Retain the request and cache reservation; PFS keeps running.
-                    cooldown = max(30., cooldown)
-                    row['attempts'] = 0
-                    self.stats['cooldown_rounds'] += 1
-                row['not_before'] = now+cooldown
-                self.stats['retry_rounds'] += 1
-                from .resilient import _event
-                _event(self.root, 'prefetch_retry', code=code, status=status,
-                       cooldown_seconds=cooldown, exhausted=exhausted)
-            self.active = None
-        for key, row in self.blocks.items():
-            if not row['ready'] and row['not_before'] <= now:
                 self.download.submit(row['spec'])
-                row['attempts'] += 1
-                self.active = key
-                break
+            row['attempts'] += 1
+            self.inflight[slot] = key
+        self.stats['peak_download_inflight'] = max(self.stats['peak_download_inflight'], len(self.inflight))
 
     def close(self):
         self.closed = True
