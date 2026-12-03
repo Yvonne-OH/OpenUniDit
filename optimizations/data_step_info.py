@@ -1,4 +1,4 @@
-"""Per-rank data and slow-step telemetry without extra synchronization."""
+"""Training console summaries and per-rank telemetry without extra synchronization."""
 from contextlib import contextmanager
 import json
 import os
@@ -65,10 +65,43 @@ def _meter(used, capacity, width=6):
     return f"{'█' * filled}{'░' * (width - filled)} {used}/{capacity}"
 
 
+
+def _paint(text, code, color):
+    return f'\x1b[{code}m{text}\x1b[0m' if color else text
+
+
+def log_training_step(logger, rank, step, total, *, loss, lr, sigma_mean, data_hash,
+                      samples_per_s, display, color=False):
+    """Keep reproducible per-rank records and show the reduced metrics once."""
+    logger.info(
+        "rank=%d step=%d loss=%.6f data=%s lr=%.3e time=%s sigma_mean=%.5f",
+        rank, step, loss, data_hash, lr, time.strftime("%H:%M:%S"), sigma_mean,
+        extra={"file_only": True},
+    )
+    if rank != 0:
+        return
+
+    fraction = min(1., max(0., step / total)) if total > 0 else 0.
+    width = 12
+    full, partial = divmod(round(fraction * width * 8), 8)
+    partial_block = '▏▎▍▌▋▊▉'[partial - 1] if partial else ''
+    filled = '█' * full + partial_block
+    track = _paint(filled, '1;36', color) + _paint('░' * (width - len(filled)), '90', color)
+    header = _paint('🚂 训练进度', '1;36', color)
+    progress = _paint(f'{step:,}/{total:,}', '1;36', color)
+    throughput = _paint(f"{_format_value(samples_per_s, '.1f')} 样本/s", '1;32', color)
+    objective = _paint(f'{loss:.6f}', '1;32', color)
+    rate = _paint(f'{lr:.2e}', '1;35', color)
+    sigma = _paint(f'{sigma_mean:.5f}', '1;34', color)
+    display(
+        f'{header}  {progress}  {track}  {fraction:.2%}  ·  {throughput}\n'
+        f'   🎯 Loss {objective}   🔧 LR {rate}   🌡️ σ 均值 {sigma}'
+    )
+
 def format_data_panel(state, *, color=False):
     """Render one rank's update. Keep consumed bytes separate from cache fill."""
     def paint(text, code):
-        return f'\x1b[{code}m{text}\x1b[0m' if color else text
+        return _paint(text, code, color)
 
     def lane(name):
         return (f"{state[f'{name}_samples']:>3} 样本 · "

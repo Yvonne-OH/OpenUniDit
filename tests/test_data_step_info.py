@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
-from optimizations.data_step_info import DataStepInfo, data_console_color
+from optimizations.data_step_info import DataStepInfo, data_console_color, log_training_step
 class DataInfo(unittest.TestCase):
  def stream(self):
   self.download={};self.stats={'reserved_bytes':2**20,'ready_blocks':1,'pending_batches':2}
@@ -79,6 +79,9 @@ class DataInfo(unittest.TestCase):
      info.begin()
      stream._bos_queue.put("decoded")
      info.end(36309, [])
+     log_training_step(logger, rank, 38020, 6944912, loss=.193906, lr=8e-5, sigma_mean=.68879,
+                       data_hash="55849d1b", samples_per_s=34.8,
+                       display=lambda text: print(text, file=buf), color=rank == 0)
      for handler in list(logger.handlers):
       logger.removeHandler(handler)
       handler.close()
@@ -86,10 +89,16 @@ class DataInfo(unittest.TestCase):
     stdout = buf.getvalue()
     self.assertNotIn("DATA_IO step=", stdout)
     self.assertNotIn("SLOW_STEP", stdout)
+    self.assertNotIn("rank=0 step=38020 loss=", stdout)
     if rank == 0:
      self.assertIn("📊 数据供给 · Step 36,309", stdout)
      self.assertIn("███░░░ 1/2", stdout)
      self.assertIn("master / rank 0", stdout)
+     self.assertIn("🚂 训练进度", stdout)
+     self.assertIn("38,020/6,944,912", stdout)
+     self.assertIn("0.55%", stdout)
+     self.assertIn("34.8 样本/s", stdout)
+     self.assertIn("0.193906", stdout)
      self.assertIn("\x1b[1;36m", stdout)
     else:
      self.assertEqual(stdout, "")
@@ -98,6 +107,7 @@ class DataInfo(unittest.TestCase):
     file_log = (Path(raw_dir) / name).read_text()
     self.assertIn(f"DATA_IO step=36309 rank={rank}", file_log)
     self.assertIn(f"SLOW_STEP step=36309 rank={rank}", file_log)
+    self.assertIn(f"rank={rank} step=38020 loss=0.193906 data=55849d1b", file_log)
     self.assertNotIn("\x1b[", file_log)
 
  def test_terminal_color_modes(self):

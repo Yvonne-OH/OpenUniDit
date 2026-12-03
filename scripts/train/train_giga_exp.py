@@ -1328,11 +1328,16 @@ def main():
     device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
-    from optimizations.data_step_info import DataStepInfo, data_console_color
+    from optimizations.data_step_info import DataStepInfo, data_console_color, log_training_step
+
+    console_color = data_console_color(sys.stderr)
+
+    def display_step_panel(panel):
+        tqdm.write(panel, file=sys.stderr)
+
     data_step_info = DataStepInfo(
         cfg.get('dataset', {}).get('bos_dataset', {}) or {}, rank, logger, None, device=device,
-        display=lambda panel: tqdm.write(panel, file=sys.stderr),
-        color=data_console_color(sys.stderr),
+        display=display_step_panel, color=console_color,
     )
     if rank == 0:
         logger.info("distributed world_size=%s node_rank=%s global_rank=%s local_rank=%s", os.environ.get("WORLD_SIZE", "1"), os.environ.get("GIGA_NODE_RANK", os.environ.get("NODE_RANK", "0")), os.environ.get("RANK", "0"), os.environ.get("LOCAL_RANK", "0"))
@@ -1941,7 +1946,11 @@ def main():
             progress.set_postfix(loss=f"{loss_value:.5f}", lr=f"{lr_now:.2e}", samples=samples_seen, samples_per_s=throughput)
         if step % log_every == 0 or perf_payload:
             data_hash = hashlib.md5("\x1f".join(last_captions).encode("utf-8")).hexdigest()[:8]
-            logger.info("rank=%d step=%d loss=%.6f data=%s lr=%.3e time=%s sigma_mean=%.5f", rank, step, loss_value, data_hash, lr_now, time.strftime("%H:%M:%S"), sigma_mean)
+            log_training_step(
+                logger, rank, step, max_steps, loss=loss_value, lr=lr_now, sigma_mean=sigma_mean,
+                data_hash=data_hash, samples_per_s=throughput_value if rank == 0 else None,
+                display=display_step_panel, color=console_color,
+            )
             if rank == 0 and (wandb_run or swanlab_run):
                 payload = {"train/loss": loss_value, "train/lr": lr_now, "train/sigma_mean": sigma_mean, "train/samples": samples_seen}
                 # 全局吞吐 (samples_seen 是 all_reduce 后的全局计数, 多机多卡直接正确)
