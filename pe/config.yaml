@@ -1,0 +1,8 @@
+base_model: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen4-35B-A3B
+training_run: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen4-35B-A3B-PE-T2I-English-8GPU-v1-cloud
+max_new_tokens: 128
+batch_size: 8
+reasoning_effort: high
+reasoning_max_tokens: 512
+refinement:
+  max_added_words: 48

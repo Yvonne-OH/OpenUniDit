@@ -145,16 +145,31 @@ fi
 if [[ -z "${GPU}" ]]; then
   GPU=$(( $(nvidia-smi -L | wc -l) - 1 ))
 fi
-for LEN in short mid long; do
+if [[ "${USE_PE:-0}" == 1 ]]; then
+  if [[ -d "$OUTPUT_DIR" && -n "$(ls -A "$OUTPUT_DIR")" ]]; then
+    echo "PE run requires a fresh output directory: $OUTPUT_DIR" >&2
+    exit 1
+  fi
+  printf '%s\0' "${PROMPTS_SHORT[@]}" "${PROMPTS_MID[@]}" "${PROMPTS_LONG[@]}" |
+    CUDA_VISIBLE_DEVICES="${PE_GPUS:-${CUDA_VISIBLE_DEVICES:-0,1}}" python "$ROOT/pe/prepare_infer_prompts.py" \
+      "$OUTPUT_DIR/pe" "${#PROMPTS_SHORT[@]}" "${#PROMPTS_MID[@]}" "${#PROMPTS_LONG[@]}"
+fi
+sample_length() {
+  local LEN="$1" GPU="$2" SHIFT CFG COMBO_OUTPUT_DIR prompt
+  local -a LEN_PROMPTS LEN_ARGS
   case "$LEN" in
     short) LEN_PROMPTS=("${PROMPTS_SHORT[@]}") ;;
     mid)   LEN_PROMPTS=("${PROMPTS_MID[@]}") ;;
     long)  LEN_PROMPTS=("${PROMPTS_LONG[@]}") ;;
   esac
   LEN_ARGS=("${ARGS[@]}")
-  for prompt in "${LEN_PROMPTS[@]}"; do
-    LEN_ARGS+=(--prompt "${prompt}")
-  done
+  if [[ "${USE_PE:-0}" == 1 ]]; then
+    LEN_ARGS+=(--prompt-file "$OUTPUT_DIR/pe/$LEN.txt")
+  else
+    for prompt in "${LEN_PROMPTS[@]}"; do
+      LEN_ARGS+=(--prompt "${prompt}")
+    done
+  fi
   for SHIFT in "${SHIFTS[@]}"; do
     for CFG in "${CFGS[@]}"; do
       COMBO_OUTPUT_DIR="${OUTPUT_DIR}/${LEN}/shift_${SHIFT}_cfg_${CFG}"
@@ -163,6 +178,22 @@ for LEN in short mid long; do
         --shift "$SHIFT" --guidance-scale "$CFG" --output-dir "$COMBO_OUTPUT_DIR"
     done
   done
-done
+}
+
+if [[ -n "${INFER_LENGTH_GPUS:-}" ]]; then
+  IFS=, read -ra devices <<< "$INFER_LENGTH_GPUS"
+  if [[ ${#devices[@]} -ne 3 ]]; then echo "INFER_LENGTH_GPUS needs three comma-separated GPU IDs" >&2; exit 2; fi
+  lengths=(short mid long)
+  pids=()
+  for i in 0 1 2; do
+    sample_length "${lengths[i]}" "${devices[i]}" &
+    pids+=("$!")
+  done
+  status=0
+  for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
+  if (( status != 0 )); then exit "$status"; fi
+else
+  for LEN in short mid long; do sample_length "$LEN" "$GPU"; done
+fi
 printf '\nshort/mid/long × shift×cfg 共 %d 组推理完成 → %s\n' \
   "$(( 3 * ${#SHIFTS[@]} * ${#CFGS[@]} ))" "$OUTPUT_DIR"
