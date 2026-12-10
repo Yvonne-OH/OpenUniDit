@@ -1,6 +1,6 @@
 # Stage 1 · Qwen3.5-9B 冻结文本编码器 + dense DiT
 stage: stage_1
-output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_giga_dataset_20261201
+output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203
 seed: 42
 
 distributed:
@@ -88,51 +88,51 @@ dataset:
   image_sources:
     # - 4KLSDB  # 2026-12-01 removed from training
     # - Aesthetic-4K  # 2026-12-01 removed from training
-    - HumanCaption-10M
-    - LAION_Aesthetics_1024
+    # - HumanCaption-10M # 2026-12-03 removed from training
+    # - LAION_Aesthetics_1024 # 2026-12-03 removed from training
     - Poster100K
-    - anime_captions
+    # - anime_captions # 2026-12-03 removed from training
     - bg_photo_concepts
-    - blip3o-long-caption-wds
-    - blip3o-long-caption
-    - caption3o-xl-v4
-    - ffhq_captioned_1024
+    # - blip3o-long-caption-wds  # 2026-12-03 removed from training
+    # - blip3o-long-caption # 2026-12-03 removed from training
+    # - caption3o-xl-v4 # 2026-12-03 removed from training
+    # - ffhq_captioned_1024 # 2026-12-03 removed from training
     - fine_t2i
     - pexels-advertisement-photography
     - pexels_aesth_2_1024
     - qwen-synth-characters-fused
-    - sa1b_en
+    # - sa1b_en # 2026-12-03 removed from training
     - anyword_3m
-    - pixelprose_cc12m
-    - pixelprose_commonpool
-    - pixelprose_redcaps
-    - monet_cc12m
-    - monet_commoncatalog_cc_by
-    - monet_coyo
+    # - pixelprose_cc12m # 2026-12-03 removed from training
+    # - pixelprose_commonpool # 2026-12-03 removed from training
+    # - pixelprose_redcaps # 2026-12-03 removed from training
+    # - monet_cc12m # 2026-12-03 removed from training
+    # - monet_commoncatalog_cc_by # 2026-12-03 removed from training
+    # - monet_coyo # 2026-12-03 removed from training
     - GenPoster100K
-    - Text-Render-2M
-    - moss_synth_sa1b_10h
+    # - Text-Render-2M # 2026-12-03 removed from training
+    # - moss_synth_sa1b_10h # 2026-12-03 removed from training
     - FLUX-Reason-6M
     # - JourneyDB
     - moss_synth
     - moss_synth_eval100k
     - h3image_synth_webcap_10h
-    - moss_synth_300k_48h
+    # - moss_synth_300k_48h # 2026-12-03 removed from training
     # moss_synth_mn: 2026-11-27 新增, 133,635 张 (源 148k, Qwen3.5-9B 筛选保留 90.3%), 1024x1024, 40G, 已重新 caption
     - moss_synth_mn  # 2026-11-27
     # BreakpointGrounding55M 美学分桶 (bpg55m, t2i 长描述):
     # aes525_575 ×10 parts (2026-11-26 ~11-27), aes575 ×6 parts (2026-11-26 ~11-27)
     # 剩余 aes475_525/aeslt4.75 在 NFS 转换中, rsync 到 PFS 后才可加
-    - aes525_575_part000  # 2026-11-26
-    - aes525_575_part001  # 2026-11-26
-    - aes525_575_part002  # 2026-11-26
-    - aes525_575_part003  # 2026-11-26
-    - aes525_575_part004  # 2026-11-26
-    - aes525_575_part005  # 2026-11-26
-    - aes525_575_part006  # 2026-11-27
-    - aes525_575_part007  # 2026-11-27
-    - aes525_575_part008  # 2026-11-27
-    - aes525_575_part009  # 2026-11-27
+    # - aes525_575_part000  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part001  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part002  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part003  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part004  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part005  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part006  # 2026-11-27 # 2026-12-03 removed from training
+    # - aes525_575_part007  # 2026-11-27 # 2026-12-03 removed from training
+    # - aes525_575_part008  # 2026-11-27 # 2026-12-03 removed from training
+    # - aes525_575_part009  # 2026-11-27 # 2026-12-03 removed from training
     - aes575_part000  # 2026-11-26
     - aes575_part001  # 2026-11-26
     - aes575_part002  # 2026-11-26
@@ -166,15 +166,15 @@ dataset:
     # seedance_reference_images/part-00000, spider/part-00001, vendor_tuoshu/part-00001
     sources:
       - Taisu/part-00000  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00000
-      - cap9b_20261121_production_v1/part-00001  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00002  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00003  # 2026-12-01
-      - cap9b_20261121_production_v1/part-00004
-      - cap9b_20261121_production_v1/part-00005
-      - cap9b_20261121_production_v1/part-00006
-      - cap9b_20261121_production_v1/part-00007
-      - cap9b_20261121_production_v1/part-00008
+      # - cap9b_20261121_production_v1/part-00000  # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00001  # 2026-12-01 # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00002  # 2026-12-01 # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00003  # 2026-12-01 # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00004  # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00005  # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00006  # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00007  # 2026-12-03 removed from training
+      # - cap9b_20261121_production_v1/part-00008  # 2026-12-03 removed from training
       - delta_frames/part-00000
       - seedance_reference_images/part-00000  # 2026-12-01
       - seedance_reference_images/part-00001
@@ -183,7 +183,8 @@ dataset:
       - vendor_tuoshu/part-00000
       - vendor_tuoshu/part-00001  # 2026-12-01
       # 2026-12-01 后续候选，本轮不启用；启用前需完成长短 caption 统一预处理及完整性核验。
-      # - vendor_tuoshu/part-00002  # 2026-12-01 新增迁移目录，待启用
+      - vendor_tuoshu/part-00002  # 2026-12-04 已迁入 488/488，待长短 caption 预处理
+      - vendor_tuoshu/part-00003  # 2026-12-04 已迁入 404/488，待迁移补齐及长短 caption 预处理
       # 迁移进度快照（用户提供，北京时间 2026-12-01 20:45:29 容量保护停止）：
       # delta_frames 182/182；spider 824/824；seedance_reference_images 668/756；vendor_tuoshu 1229/5324。
       # PFS 停止时已用 94.996 TiB；20:59 复查约 95.02 TiB，待释放空间后续传。
@@ -195,7 +196,7 @@ dataset:
   # Immutable manifests are prepared once; enable only in a new data run/cursor.
   # Sources enter the existing bucket pool by sample count, not a fixed BOS percentage.
   bos_dataset:
-    enabled: false
+    enabled: true
     credentials_file: /home/jovyan/pfs/users/zhanqian.wu/.private_aihc/center_bos_public_20261201.json
     connection:
       endpoint: https://bj.bcebos.com
@@ -203,22 +204,47 @@ dataset:
       timeout: 8
     caption_mode: long_and_short  # 2026-12-02: each image contributes long + short samples
     sources:
-    - name: center_fixed4096_production_vendor_tuoshu  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_production_vendor_tuoshu-910699ca7ca0.json
-    - name: center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu-d7f4fbf9255e.json
-    - name: center_fixed4096_production_spider  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_production_spider-7fe312f7bb04.json
-    - name: center_fixed4096_history_cap9b_window5_20261125_spider  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_cap9b_window5_20261125_spider-89c3462b00df.json
-    - name: center_fixed4096_history_cap9b_window5_20261125_flickr  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_cap9b_window5_20261125_flickr-c15723c0e7b1.json
-    - name: center_fixed4096_history_center_caption_v1_flickr  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_fixed4096_history_center_caption_v1_flickr-2f2a2d473504.json
-    - name: center_taisu  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_taisu-bdbe50cbd81a.json
-    - name: center_taisu_cap9b_history  # 2026-12-02
-      manifest: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/expanded_20261202/center_taisu_cap9b_history-1896ff409e75.json
+    - name: center_fixed4096_production_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · 生产直出 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/production/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_production_spider  # 2026-12-03 · spider · 生产直出 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/production/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_spider  # 2026-12-03 · spider · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_production_delta_frames  # 2026-12-03 · delta_frames · 生产直出 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/production/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_delta_frames  # 2026-12-03 · delta_frames · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_wukong  # 2026-12-03 · wukong · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_history_center_caption_v1_wukong  # 2026-12-03 · wukong · center_caption_v1 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/center_caption_v1/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_danqing  # 2026-12-03 · danqing · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_history_center_caption_v1_danqing  # 2026-12-03 · danqing · center_caption_v1 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/center_caption_v1/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_eight_lang_v2  # 2026-12-03 · eight_lang_v2 · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/eight_lang_v2/cap9b_window5_20261125/all_parts.yaml
+    - name: center_text_synth_5090_20m_v1_seed731919  # 2026-12-03 · 八语合成文字 2,000 万张 · seed 731919 · 英文、中文、原语种各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/text_synth_5090_20m_v1/production_seed731919_20m/all_parts.yaml
+      caption_mode: multilingual
+    - name: center_short_caption_5to15_images_v1
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/short_caption_5to15_images_v1/all_parts.yaml
+      caption_mode: long  # 每图仅读取 caption 中的一条短描述
     block_samples: 128
     block_bytes: 16777216
     cache_dir: /tmp/giga-bos-mixed-cache
@@ -239,12 +265,15 @@ dataset:
       node_shared_cache: true  # 2026-12-03: node-scoped cache; BOS remains disabled
       download_concurrency_per_node: 32  # Node-wide limit; 4 request slots per rank on 8 GPUs.
       read_range: image  # Fetch the selected image bytes; both captions share the cache entry.
+      coalesce_ranges: true  # 2026-12-04: merge nearby pending ranges within the same TAR on each node.
       lookahead_batches: 128
       ready_queue_batches: 4
-      decoded_queue_batches: 16  # Per rank, decoded CPU batches ready for training.
+      decoded_queue_batches: 24  # Per rank, decoded CPU batches ready for training (2026-12-04).
       max_pfs_streak: 8
       max_download_rounds: 3
       retry_cooldown_seconds: 2
+      recovery_min_seconds: 30  # BOS 后台进程重建退避
+      recovery_max_seconds: 300
 
   contract: "[B,C,T,H,W]"
   num_frames: 1
@@ -263,7 +292,7 @@ dataset:
   tar_locality:
     enabled: true
     block_samples: 128
-  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_giga_dataset_20261201/dataset_index_cache
+  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/dataset_index_cache
   buckets:
     - 256_square
     - 256x192
@@ -302,33 +331,152 @@ validation:
     seed: 42
     image_size: [512, 512]
     prompts:
-      - id: portrait-01
+      # 2026-12-03 · 原始基础题
+      # - id: portrait-01
+      #   category: people
+      #   prompt: 'A realistic portrait of a woman with curly brown hair wearing a red coat, soft window light, natural skin texture, neutral background.'
+      # - id: portrait-02
+      #   category: people
+      #   prompt: 'A full-body photograph of a man walking along a city sidewalk, holding a closed umbrella in his right hand, both hands visible, realistic anatomy.'
+      # - id: text-01
+      #   category: typography
+      #   prompt: 'A clean white poster with the exact words "HELLO WORLD" printed in large black uppercase letters, centered, no other text.'
+      # - id: text-02
+      #   category: typography
+      #   prompt: 'A blue shop sign displaying the exact text "GIGA 2026" in crisp white letters, straight-on view, no other text.'
+      # - id: count-01
+      #   category: counting
+      #   prompt: 'Exactly three red apples arranged in a row on a white table, all three fully visible, no other fruit, studio photograph.'
+      # - id: count-02
+      #   category: counting
+      #   prompt: 'Exactly two yellow ducks swimming on a calm blue pond, both ducks fully visible, no other animals.'
+      # - id: relation-01
+      #   category: spatial_relations
+      #   prompt: 'A red cube to the left of a blue sphere on a white table, both objects fully visible, plain gray background.'
+      # - id: relation-02
+      #   category: spatial_relations
+      #   prompt: 'A small green cup inside a large transparent glass bowl, with a yellow plate to the right of the bowl, all objects fully visible.'
+      # 2026-12-03 · 进阶验证题
+      - id: portrait-hard-01
         category: people
-        prompt: 'A realistic portrait of a woman with curly brown hair wearing a red coat, soft window light, natural skin texture, neutral background.'
-      - id: portrait-02
+        prompt: >-
+          A waist-up editorial photograph of a woman with curly brown hair wearing a red coat, facing the
+          camera. She holds a white ceramic cup in her own right hand at chest height and a closed blue
+          notebook in her own left hand at waist height. Both hands are fully visible and clearly separated.
+          Soft window light comes from the left of the image, with natural skin texture.
+      - id: portrait-hard-02
         category: people
-        prompt: 'A full-body photograph of a man walking along a city sidewalk, holding a closed umbrella in his right hand, both hands visible, realistic anatomy.'
-      - id: text-01
+        prompt: >-
+          A full-body street photograph of two adults walking toward each other on a dry city sidewalk. On
+          the left side of the image, a man in a navy coat grips a closed black umbrella in his right hand.
+          On the right side, a woman in a mustard coat carries a brown paper bag in her left hand. Both
+          faces, all four hands, and both pairs of shoes are visible. Leave clear space between the two
+          people and their props.
+      - id: text-hard-01
         category: typography
-        prompt: 'A clean white poster with the exact words "HELLO WORLD" printed in large black uppercase letters, centered, no other text.'
-      - id: text-02
+        prompt: >-
+          A white typographic poster viewed straight on, with exactly three centered lines of text. The top
+          line reads "GIGA LAB" in large black capitals. The middle line reads "Open 09:30" in blue. The
+          bottom line reads "ROOM B-12" in red capitals. Preserve the capitalization, colon, and hyphen
+          exactly. No other text or logos.
+      - id: text-hard-02
         category: typography
-        prompt: 'A blue shop sign displaying the exact text "GIGA 2026" in crisp white letters, straight-on view, no other text.'
-      - id: count-01
+        prompt: >-
+          A dark green rectangular storefront sign photographed straight on. It displays exactly two lines
+          in crisp cream lettering: "今日营业" on the top line and "OPEN 07:45" on the bottom. The four Chinese
+          characters are large and evenly spaced. Preserve the digits and colon. The sign fills the frame,
+          with no other writing or graphics.
+      - id: count-hard-01
         category: counting
-        prompt: 'Exactly three red apples arranged in a row on a white table, all three fully visible, no other fruit, studio photograph.'
-      - id: count-02
+        prompt: >-
+          An overhead studio photograph of exactly seven apples arranged in two straight rows on a white
+          tabletop. The top row contains three apples, colored red, green, and red from left to right. The
+          bottom row contains four apples, colored green, red, green, and green from left to right. Leave
+          visible space between every apple. All seven are fully in frame, with no other fruit.
+      - id: count-hard-02
         category: counting
-        prompt: 'Exactly two yellow ducks swimming on a calm blue pond, both ducks fully visible, no other animals.'
-      - id: relation-01
+        prompt: >-
+          Exactly five ducks on a calm blue pond, seen from slightly above. There is one adult white duck at
+          the far left and one adult white duck at the far right, with exactly three yellow ducklings
+          between them. The ducklings have staggered positions, and all five bodies are separate and fully
+          visible. Show gentle ripples and no other animals.
+      - id: relation-hard-01
         category: spatial_relations
-        prompt: 'A red cube to the left of a blue sphere on a white table, both objects fully visible, plain gray background.'
-      - id: relation-02
+        prompt: >-
+          A studio photograph of four geometric objects on a white table, seen from a slightly elevated
+          front view. A red cube is on the left and a blue sphere is on the right. A yellow cone stands
+          immediately behind the red cube, so the cube hides its base while the cone tip is visible above
+          it. A silver ring lies flat in front of the blue sphere, with a visible gap between the ring and
+          the sphere.
+      - id: relation-hard-02
         category: spatial_relations
-        prompt: 'A small green cup inside a large transparent glass bowl, with a yellow plate to the right of the bowl, all objects fully visible.'
+        prompt: >-
+          A small green ceramic cup stands upright inside a large transparent glass bowl. The bowl sits in
+          the center of a flat yellow plate that is wider than the bowl. A purple spoon lies on the table to
+          the left of the plate, and two stacked white saucers sit to the right of the plate. From a
+          slightly elevated viewpoint, the cup is clearly visible through the bowl and every item is inside
+          the image frame.
+      - id: portrait-hard-03
+        category: people
+        prompt: >-
+          A realistic indoor photograph of an older violinist seated on a wooden chair, shown from head to
+          knees. Her own left hand is on the fingerboard of a single brown violin held under her chin. Her
+          own right hand draws a single bow across the strings. Both hands, the violin, and both ends of the
+          bow are visible. Plain charcoal backdrop, soft side light, natural skin texture.
+      - id: portrait-hard-04
+        category: people
+        prompt: >-
+          A full-body photograph of a runner in a teal jacket tying the yellow laces of her left running
+          shoe. Her left foot is flat on the pavement and her right knee rests on the ground. Each hand
+          holds a different end of the same yellow lace. Her right shoe has black laces that are already
+          tied. Show her face, both hands, and both shoes from a three-quarter side view.
+      - id: text-hard-03
+        category: typography
+        prompt: >-
+          A horizontal cream-colored ticket photographed straight on, with a thin vertical line dividing the
+          upper half into two columns. The upper left reads "ROW 07" and the upper right reads "SEAT 12".
+          Center "GATE C" below both columns. Use large, clean black lettering. Keep the leading zero in 07
+          and include no other words, numbers, or barcodes.
+      - id: text-hard-04
+        category: typography
+        prompt: >-
+          A white poster with exactly two vertical columns of large black printed Chinese characters, four
+          characters per column. The right column reads "书山有路" from top to bottom. The left column reads
+          "学海无涯" from top to bottom. Each character occupies its own line. Align the tops of the columns and
+          leave a generous gap between them. No other writing.
+      - id: count-hard-03
+        category: counting
+        prompt: >-
+          A studio photograph of exactly nine solid geometric pieces on a three-tier display. Arrange
+          exactly three yellow cones on the upper tier, four blue cylinders on the middle tier, and two red
+          cubes on the lower tier. Every piece rests on its own tier and is fully visible. The tiers are
+          deep enough to separate the rows, with no extra objects.
+      - id: count-hard-04
+        category: counting
+        prompt: >-
+          A directly overhead view of exactly eight marbles divided between two identical shallow white
+          bowls. The bowl on the left contains three red marbles and one blue marble. The bowl on the right
+          contains one red marble and three blue marbles. All eight marbles are separate and visible, and
+          the tabletop outside the bowls is empty.
+      - id: relation-hard-03
+        category: spatial_relations
+        prompt: >-
+          A directly overhead studio photograph of a white sheet bearing two separate black square outlines,
+          side by side. A purple key lies entirely inside the left square. A brass key crosses the top edge
+          of the right square, with its round head inside the square and its teeth outside above the edge. A
+          black coin sits in the gap between the two squares, outside both outlines.
+      - id: relation-hard-04
+        category: spatial_relations
+        prompt: >-
+          A tabletop photograph with two ceramic mugs, viewed from slightly above. The red mug is in the
+          front left and the green mug is farther back on the right. A loose blue ribbon passes through the
+          hole in the red mug handle, with its two ends visible on either side of the handle. The green mug
+          sits on a folded white cloth, while the red mug rests directly on the table. Both mug handles are
+          visible.
+
 
 training:
-  bos_resume_policy: step  # 2026-12-02: 允许按当前 PFS+BOS 计划近似续读
+  bos_resume_policy: step  # 2026-12-03 · 优先恢复实际游标，不兼容时允许按步数近似续读
   enabled: true
   t2v_only: true
   cfg_dropout: 0.1
@@ -364,9 +512,10 @@ training:
   gradient_accumulation_steps: 2
   checkpointing_steps: 2000
   state_checkpoints_keep: 1
-  # 仅自动恢复当前 output 下的 checkpoint，不再加载外部初始化权重。
-  resume_mode: auto
-  resume_optimizer: false
+  # init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_giga_dataset_20261201/checkpoints/weights/step-00054000.safetensors  # 2026-12-03 · 新数据实验仅继承模型权重
+  # init_from_strict: true
+  resume_mode: state  # 原 160 卡任务从最新 DeepSpeed state 恢复
+  resume_optimizer: true
   resume_lr_scheduler: true
 
 logging:
@@ -378,8 +527,8 @@ logging:
     enabled: true
     api_key: null  # Supply SWANLAB_API_KEY through the environment
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_giga_dataset_20261201
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203
   wandb:
     enabled: false
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_giga_dataset_20261201
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203
