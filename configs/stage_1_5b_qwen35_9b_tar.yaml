@@ -29,6 +29,9 @@ monitoring:
   per_layer: [0, 17, 35]
 
 model:
+  # true：Dense DiT dual/basis 按 mask 打包文本和图像，有效行参与计算；feature_layers 仍走完整矩形序列。
+  # false：使用原 dense 路径。回退时设为 false 后重新启动，沿用同一权重。
+  packed_dit: true
   # 选择性 AC: (8,3)+0.8 激活比 (8,2)+0.5 还低 ~24%; (8,4)+0.75 已实测 OOM
   activation_checkpointing: true
   activation_checkpointing_ratio: 0.65
@@ -97,7 +100,7 @@ dataset:
     # - blip3o-long-caption # 2026-12-03 removed from training
     # - caption3o-xl-v4 # 2026-12-03 removed from training
     # - ffhq_captioned_1024 # 2026-12-03 removed from training
-    - fine_t2i 
+    - fine_t2i
     - pexels-advertisement-photography
     - pexels_aesth_2_1024
     - qwen-synth-characters-fused
@@ -525,7 +528,6 @@ logging:
   swanlab:
     new_run_on_restart: false  # 复用 output_dir/swanlab/run.json 里的 run id (lucas-oh/giga-exp-image/940f441222bd4196955f)
     enabled: true
-    api_key: Dit2ngq8iuiGfUkI88e5b  # 安全环境，必须保留 【⚠️ DO NOT REMOVE】
     project: giga-exp-image
     name: giga_exp_image_stage_1_5b_qwen35_9b_tar_packed_20261214
   wandb:
