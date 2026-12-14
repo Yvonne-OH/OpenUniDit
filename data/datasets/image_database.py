@@ -1061,24 +1061,49 @@ class LmdbParquetDataset(ImageDatabaseDataset):
         edit_included = e_used
         i_keep = n_image if (max_samples is None or e_keep > 0) else min(int(max_samples), n_image)
         merged_len = i_keep + e_used
-        bucket_ids = {bucket: bid for bid, bucket in enumerate(self.buckets)}
         kept_rows = np.empty(i_keep + e_keep, np.int32)
         row_bucket = np.empty(i_keep + e_keep, np.int32)
         kept = bucket_filtered = 0
         bucket_t0 = time.time()
         _debug_index_event("bucket-loop-start", total=merged_len)
-        for pos in range(merged_len):
-            row = pos if pos < i_keep else n_image + pos - i_keep
-            bucket = self._nearest_bucket(index_store.w[row], index_store.h[row])
-            if bucket is None:
-                bucket_filtered += 1
-            else:
-                kept_rows[kept] = row
-                row_bucket[kept] = bucket_ids[bucket]
-                kept += 1
-            if pos == 0 or (pos + 1) % 1_000_000 == 0:
-                _debug_index_event("bucket-loop-progress", done=pos + 1, total=merged_len,
+        # 向量化等价 _nearest_bucket: 同为 float64 算术 (scale=max(tw/w, th/h) 与 max_upscale_ratio
+        # 比较), 同以 (|宽高比差|, |面积差|) 字典序取最小; w/h 为 int32 列, 零/负值经同一比较得
+        # 同一过滤结果; argmin 取首个最小值, 并列时优先 self.buckets 列表顺序, 与 Python min 一致。
+        b_w = np.array([float(parse_bucket(name)[0]) for name in self.buckets])
+        b_h = np.array([float(parse_bucket(name)[1]) for name in self.buckets])
+        b_ratio = b_w / b_h
+        b_area = b_w * b_h
+        chunk = max(int(os.environ.get("GWP_BUCKET_INDEX_CHUNK_ROWS", 1 << 20)), 1)
+
+        def assign(start, stop):
+            # 连续区间分块流式处理, 避免 10 亿行一次展开; 保留顺序 = 行号升序, 与逐行循环一致。
+            nonlocal kept, bucket_filtered
+            for a in range(start, stop, chunk):
+                b = min(a + chunk, stop)
+                W = np.asarray(index_store.w[a:b], dtype=np.float64)
+                H = np.asarray(index_store.h[a:b], dtype=np.float64)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    scale = np.maximum(b_w[:, None] / W[None, :], b_h[:, None] / H[None, :])
+                    ratio = W / H
+                    area = W * H
+                allowed = scale <= self.max_upscale_ratio
+                dist1 = np.abs(ratio[None, :] - b_ratio[:, None])
+                dist1[~allowed] = np.inf
+                dist2 = np.abs(area[None, :] - b_area[:, None])
+                dist2[~allowed] = np.inf
+                best1 = dist1.min(axis=0)
+                pick = np.argmin(np.where(dist1 == best1, dist2, np.inf), axis=0)
+                idx = np.nonzero(np.isfinite(best1))[0]
+                n = int(idx.size)
+                kept_rows[kept:kept + n] = a + idx
+                row_bucket[kept:kept + n] = pick[idx]
+                kept += n
+                bucket_filtered += (b - a) - n
+                _debug_index_event("bucket-loop-progress", done=b, total=merged_len,
                                    seconds=round(time.time() - bucket_t0, 1), filtered=bucket_filtered)
+        assign(0, i_keep)
+        if e_used:
+            assign(n_image, n_image + e_used)
         _debug_index_event("bucket-loop-done", done=merged_len,
                            seconds=round(time.time() - bucket_t0, 1), filtered=bucket_filtered)
         self.read_stats["bucket_filtered"] = bucket_filtered
@@ -1088,16 +1113,12 @@ class LmdbParquetDataset(ImageDatabaseDataset):
         # validation 通过 edit_val_indices 取样本做 BEFORE|GEN|GT 对比。
         first_edit_pos = merged_len - edit_included
         kept_main = kept   # 主合并循环保留的行数; 之后的 leftover edit 不进任何桶池
-        edit_val = [i for i in range(first_edit_pos, kept) if bool(index_store.is_edit[kept_rows[i]])]
-        for row in range(n_image + e_used, n_image + e_keep):
-            bucket = self._nearest_bucket(index_store.w[row], index_store.h[row])
-            if bucket is None:
-                bucket_filtered += 1
-                continue
-            edit_val.append(kept)
-            kept_rows[kept] = row
-            row_bucket[kept] = bucket_ids[bucket]
-            kept += 1
+        edit_val = [int(i) + first_edit_pos for i in
+                    np.nonzero(index_store.is_edit[kept_rows[first_edit_pos:kept_main]])[0]]
+        if e_keep > e_used:
+            assign(n_image + e_used, n_image + e_keep)
+            # 本段保留行占用的位置连续升序, 与逐行 append(kept) 相同。
+            edit_val.extend(range(kept_main, kept))
         self.read_stats["edit_val_pool"] = len(edit_val)
         if not kept:
             raise RuntimeError(f"Parquet 数据没有合格 bucket 样本: {self.database_path}")
