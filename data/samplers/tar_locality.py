@@ -38,7 +38,8 @@ def _key_columns(indices, read_keys_fn, read_columns_fn, chunk_size):
 
 def reorder_for_tar_locality(indices, read_keys_fn=None, rank_batch_size=1,
                              world_size=1, block_samples=128, seed=0, *,
-                             read_columns_fn=None, key_chunk_size=65536, as_array=False):
+                             read_columns_fn=None, key_chunk_size=65536, as_array=False,
+                             on_phase=None):
     """Return each input occurrence once, with long same-shard runs per rank.
 
     Shard-local blocks are shuffled uniformly, then assigned to the currently
@@ -65,12 +66,18 @@ def reorder_for_tar_locality(indices, read_keys_fn=None, rank_batch_size=1,
     items = np.asarray(indices)
     if items.ndim != 1 or items.dtype.kind not in "iu":
         raise ValueError("indices must be a one-dimensional integer sequence")
+    if on_phase is not None:
+        on_phase("读取 TAR 位置")
     source, shard, offset = _key_columns(items, read_keys_fn, read_columns_fn, key_chunk_size)
+    if on_phase is not None:
+        on_phase("按 TAR 和 offset 排序")
     order = np.lexsort((offset, shard, source))
     source, shard = source[order], shard[order]
     boundaries = np.flatnonzero((source[1:] != source[:-1]) | (shard[1:] != shard[:-1])) + 1
     boundaries = np.concatenate(([0], boundaries, [len(items)]))
     del source, shard, offset
+    if on_phase is not None:
+        on_phase("分配到各 rank")
     # Only block metadata is held as Python objects, never one tuple per item.
     blocks = [(start, min(start + block_samples, int(end)))
               for begin, end in zip(boundaries[:-1], boundaries[1:])

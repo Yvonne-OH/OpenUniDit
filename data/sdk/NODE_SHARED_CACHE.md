@@ -17,8 +17,10 @@ mailboxes. One scheduler per job on each node dispatches requests across ranks.
 Duplicate blocks share one download and one retained payload. Each rank holds a
 hard link while its own background decoder reads the block. The scheduler
 bounds concurrent downloads and stops when its clients exit. Cache reservation
-contention is retried in the dispatcher, and a fatal endpoint error retires
-only the affected rank's BOS producer.
+contention is retried in the dispatcher. A burst of endpoint failures opens
+one breaker per node. The scheduler keeps its heartbeat, waits with jitter,
+then sends one probe before restoring concurrency. HTTP 401/403 also discard
+the worker's cached credentials before another request.
 
 A training rank takes a decoded BOS batch when it has one and its usage is
 within quota. Otherwise it uses the PFS loader immediately. There is no BOS
@@ -29,8 +31,15 @@ At the tail, a rank with no PFS or decoded BOS left executes a synthetic input
 with zero loss until the other ranks finish. Padding uses no dataset quota and
 is excluded from sample metrics and checkpoints. Training ends when there are
 no usable batches on any rank, subject to the planned step limit. The per-rank
-cursor records only delivered real requests; the request ordering is compatible
-with existing optional BOS checkpoints.
+cursor records only delivered real requests. A missing TAR, invalid byte
+range, checksum mismatch, or tagged cache-only decode error defers that
+request for this run. Healthy BOS requests continue. A failed BOS producer
+restarts with capped exponential backoff, retaining its decoded queue and
+restarting at its private handoff cursor.
+
+Deferred requests remain unconsumed and are eligible after an exact
+checkpoint restart. The BOS producer observes decoder crashes without
+raising an asynchronous worker error on the training thread.
 
 `DATA_IO` reports `bos_download_scheduler`, local cache and decode watermarks,
 PFS/BOS consumption, cache contention, and `bos_tail_padding_batches`.

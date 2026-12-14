@@ -51,7 +51,7 @@ import models.giga_transformer as _giga_transformer
 
 
 def collate(batch):
-    # decode 输出每样本已是 [C,T=1,H,W], collate 后 [B,C,T,H,W], Wan VAE 与模型直接可用, 不再 unsqueeze
+    # decode 输出每样本已是 [C,T,H,W], collate 后 [B,C,T,H,W], Wan VAE 与模型直接可用, 不再 unsqueeze
     # 保持 numpy 传输 (collate_image_batch 的设计意图): torch tensor 经 mp queue 会写 /dev/shm
     # (float32 batch≈12.6MB), 8卡×4worker×4prefetch 贴满 shm 上限后 DataLoader 卡死;
     # numpy 走管道 pickle, 不触发 shm 分配。主进程侧再用 torch.from_numpy 转换。
@@ -972,6 +972,11 @@ def load_init_weights(model, init_path, strict=False):
         state = load_file(str(path))
     else:
         state = torch.load(str(path), map_location="cpu")
+    if getattr(model, "e_ref", None) is not None and strict:
+        if "e_ref" not in state:
+            state["e_ref"] = torch.zeros_like(model.e_ref, device="cpu")
+        model.load_state_dict(state, strict=True)
+        return path
     matched, missing, unexpected = load_compatible_state_dict(model, state, _read_weight_metadata(path))
     if strict and (missing or unexpected) and not getattr(model, "is_mhc_model", False):
         raise RuntimeError(f"init_from_strict: matched={matched}, missing={missing}, ignored={unexpected}")
@@ -1021,8 +1026,7 @@ def _safe_log(tracker, run, payload, step, logger=None):
 @torch.no_grad()
 def run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtype, batch, step, rank, cfg, output_dir, logger, wandb_run, swanlab_run=None,
                               group="next_batch", fixed_seed=None, case_id=None):
-    """每卡对 next batch 做真实推理: flow ODE 采样 → VAE 解码 → 黑底黄字 prompt 对比图 + JSON 信息."""
-    import textwrap
+    """运行 flow ODE 验证，输出像素对比图和可追溯的 prompt 元数据。"""
     from PIL import Image, ImageDraw
     tc, val_cfg = cfg["components"]["text_encoder"], cfg["validation"]
     pixels = torch.from_numpy(batch["pixel_values"]).to(device) if "pixel_values" in batch else None
@@ -1035,16 +1039,29 @@ def run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtyp
     mask_all = inputs.attention_mask.bool()
     text, neg = text_all[:len(prompts)], text_all[len(prompts):]
     mask, neg_mask = mask_all[:len(prompts)], mask_all[len(prompts):]
+    frames = 1
     if pixels is not None:
-        b, _, _, h, w = pixels.shape
+        b, _, frames, h, w = pixels.shape
     else:
         b = len(batch["captions"])
         h, w = batch["image_size"]
     compress = vae.config.scale_factor_spatial
     mean, std_inv = wan_latent_stats(vae, device)
+    ref_args = {}
+    if "references" in batch:
+        from data.datasets.reference_edit import encode_references
+        refs = encode_references(vae, batch["references"], mean, std_inv, dtype)
+        ref_args["reference_latents"] = [torch.cat((r, r), 0) for r in refs]
     noise_seed = int(fixed_seed) if fixed_seed is not None else int(val_cfg.get("seed", 42)) + step * 1000 + rank
+    latent_frames = 1
+    if frames > 1:
+        stride = vae.config.scale_factor_temporal
+        if (frames - 1) % stride:
+            raise ValueError(f"Cannot reconstruct {frames} frames with temporal stride {stride}")
+        latent_frames = (frames - 1) // stride + 1
+        noise_seed = int(val_cfg.get("seed", 42))
     generator = torch.Generator(device=device).manual_seed(noise_seed)
-    x = torch.randn(b, vae.config.z_dim, 1, h // compress, w // compress, device=device, dtype=torch.float32, generator=generator)
+    x = torch.randn(b, vae.config.z_dim, latent_frames, h // compress, w // compress, device=device, dtype=torch.float32, generator=generator)
     num_steps = int(val_cfg.get("num_inference_steps", 20))
     # σ schedule 与训练分布一致: u 线性 1→0 经 shift 变换 σ = s·u/(1+(s-1)·u), Euler 步长取相邻 σ 差
     shift = float(cfg["scheduler"].get("validation_shift") or cfg["scheduler"].get("shift") or 1.0)
@@ -1085,7 +1102,7 @@ def run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtyp
                 torch.cat((model_input, model_input), 0),
                 torch.cat((timestep, timestep), 0),
                 torch.cat((neg, text), 0),
-                torch.cat((neg_mask, mask), 0),
+                torch.cat((neg_mask, mask), 0), **ref_args,
             ).float()
             v_uncond, v_cond = v_all.chunk(2, 0)
             guidance_scale = float(val_cfg.get("guidance_scale", 3.0))
@@ -1130,35 +1147,46 @@ def run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtyp
         frame = t[:, 0].float().clamp(-1, 1).permute(1, 2, 0).cpu().numpy()
         return ((frame + 1) * 127.5).round().astype("uint8")
 
-    label_h, gap = 20, 8
-    black, yellow = (0, 0, 0), (255, 255, 0)
+    label_h, gap = (20 if pixels is not None else 0), 8
+    black = (0, 0, 0)
     rows = []
     for i in range(min(b, 8)):
         src = to_uint8(pixels[i]) if pixels is not None else None
         out = to_uint8(gen[i])
-        lines = textwrap.wrap(prompts[i], width=60) or [""]  # 黑底顶部用黄色写 prompt, 自动换行
-        prompt_h = 14 * len(lines) + 8
-        row = Image.new("RGB", (w * 2 + gap if src is not None else w, prompt_h + label_h + h), black)
-        draw = ImageDraw.Draw(row)
-        for li, line in enumerate(lines):
-            draw.text((4, 4 + li * 14), line, fill=yellow)
-        top = prompt_h
+        row = Image.new("RGB", (w * 2 + gap if src is not None else w, label_h + h), black)
         if src is not None:
-            draw.text((4, top + 3), "INPUT", fill=(180, 0, 0))
-            row.paste(Image.fromarray(src), (0, top + label_h))
+            draw = ImageDraw.Draw(row)
+            ref_label = "TARGET" if "references" in batch else "INPUT"
+            draw.text((4, 3), f"{i + 1}. {ref_label}", fill=(225, 225, 225))
+            draw.text((w + gap + 4, 3), f"{i + 1}. GEN", fill=(225, 225, 225))
+            row.paste(Image.fromarray(src), (0, label_h))
         gen_left = w + gap if src is not None else 0
-        draw.text((gen_left + 4, top + 3), "GEN", fill=(0, 0, 180))
-        row.paste(Image.fromarray(out), (gen_left, top + label_h))
+        row.paste(Image.fromarray(out), (gen_left, label_h))
+        if batch.get("references"):
+            from PIL import ImageOps
+            prefix_width = len(batch["references"]) * (w + gap)
+            comparison = Image.new("RGB", (prefix_width + row.width, row.height), black)
+            comparison.paste(row, (prefix_width, 0))
+            draw = ImageDraw.Draw(comparison)
+            for j, reference in enumerate(batch["references"]):
+                ref = Image.fromarray(to_uint8(torch.as_tensor(reference["pixels"][i])))
+                ref = ImageOps.contain(ref, (w, h))
+                left = j * (w + gap)
+                comparison.paste(ref, (left + (w - ref.width)//2, label_h + (h - ref.height)//2))
+                draw.text((left + 4, 3), f"REF {j + 1}", fill=(225, 225, 225))
+            row = comparison
         rows.append(row)
     grid = Image.new("RGB", (rows[0].width, sum(r.height + 4 for r in rows) - 4), black)
     y = 0
+    grid_row_offsets = []
     for r in rows:
         grid.paste(r, (0, y))
+        grid_row_offsets.append(y + label_h)
         y += r.height + 4
     val_dir = output_dir / ("validation_fixed" if group == "fixed" else "validation") / f"step-{step:08d}"
     val_dir.mkdir(parents=True, exist_ok=True)
     stem = case_id if case_id is not None else f"rank{rank}"
-    grid.save(val_dir / f"{stem}.png")
+    atomic_write(val_dir / f"{stem}.png", lambda p: grid.save(p, format="PNG"))
     info = {  # 验证信息落盘 JSON, 便于追溯每个样本的生成条件
         "step": step,
         "rank": rank,
@@ -1174,14 +1202,35 @@ def run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtyp
         "negative_prompt": tokenizer.eos_token,
         "prompts": prompts,
         "grid_image": f"{stem}.png",
+        "grid_row_offsets": grid_row_offsets,
     }
-    (val_dir / f"{stem}.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))
+    if "references" in batch:
+        info["grid_width"] = grid.width
+        info["samples"] = batch["sample_metadata"]
+        info["reference_previews"] = []
+        for slot, reference in enumerate(batch["references"], 1):
+            name = f"{stem}-ref-{slot}.png"
+            ref_image = Image.fromarray(to_uint8(torch.as_tensor(reference["pixels"][0])))
+            atomic_write(val_dir / name, lambda path: ref_image.save(path, format="PNG"))
+            info["reference_previews"].append(name)
+    if frames > 1:
+        from data.datasets.panda_video_overfit import write_comparison
+        fps = cfg["dataset"]["fps"]
+        videos = []
+        for i, meta in enumerate(batch["sample_metadata"]):
+            name = f"{stem}-sample-{meta['sample_id']}.mp4"
+            atomic_write(val_dir / name, lambda p: write_comparison(p, pixels[i], gen[i], fps))
+            videos.append(name)
+        info.update(videos=videos, fps=fps, num_frames=frames, latent_frames=latent_frames)
+    atomic_write(val_dir / f"{stem}.json",
+                 lambda p: p.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8"))
     logger.info("🖼️ step=%d rank=%d %s 推理完成: %d samples → %s", step, rank,
                 "next-batch" if group == "next_batch" else group, b, val_dir / f"{stem}.png")
-    if wandb_run and rank == 0:
-        _safe_log(wandb, wandb_run, {"val/grid": wandb.Image(grid)}, step, logger)
-    if swanlab_run and rank == 0:
-        _safe_log(swanlab, swanlab_run, {"val/grid": swanlab.Image(grid)}, step, logger)
+    if rank == 0 and (wandb_run or swanlab_run):
+        caption = "\n".join(f"{i}. {prompt}" for i, prompt in enumerate(info["raw_prompts"][:8], 1))
+        for tracker, run in ((wandb, wandb_run), (swanlab, swanlab_run)):
+            if run:
+                _safe_log(tracker, run, {"val/grid": tracker.Image(grid, caption=caption)}, step, logger)
 
 
 def fixed_validation_plan(cfg):
@@ -1205,8 +1254,19 @@ def fixed_validation_plan(cfg):
         plan.append(dict(id=name, category=item.get("category", "other"), prompt=prompt,
                          seed=int(item.get("seed", int(fixed.get("seed", 42)) + i)),
                          image_size=list(map(int, size))))
+    for item in fixed.get("edit_cases", []):
+        name = item["id"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name in names:
+            raise ValueError(f"Invalid or duplicate fixed validation id: {name}")
+        if (not re.fullmatch(r"[A-Za-z0-9_-]+", item["source"])
+                or Path(item["shard"]).name != item["shard"] or not item["shard"].endswith(".parquet")
+                or type(item["row"]) is not int or item["row"] < 0
+                or not str(item["sample_id"]).strip() or not item["prompt"].strip()):
+            raise ValueError(f"Invalid validation.fixed.edit_cases entry: {name}")
+        names.add(name)
+        plan.append(dict(item, category="edit", seed=int(item.get("seed", fixed.get("seed", 42)))))
     if not plan:
-        raise ValueError("Fixed validation enabled without any prompts")
+        raise ValueError("Fixed validation enabled without prompts or edit cases")
     return plan
 
 
@@ -1220,7 +1280,11 @@ def run_fixed_validation(engine, vae, tokenizer, text_encoder, device, dtype, st
         if i % world != rank:
             continue
         try:
-            batch = {"captions": [case["prompt"]], "image_size": case["image_size"]}
+            if "shard" in case:
+                from data.datasets.reference_edit import fixed_edit_batch
+                batch = fixed_edit_batch(cfg, case)
+            else:
+                batch = {"captions": [case["prompt"]], "image_size": case["image_size"]}
             run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtype,
                                       batch, step, rank, fixed_cfg, output_dir, logger, None,
                                       group="fixed", fixed_seed=case["seed"], case_id=case["id"])
@@ -1230,12 +1294,17 @@ def run_fixed_validation(engine, vae, tokenizer, text_encoder, device, dtype, st
     if checkpoint_distributed():
         dist.barrier()
     if rank == 0:
+        from optimizations.validation_preview import log_validation_preview
+
         val_dir = output_dir / "validation_fixed" / f"step-{step:08d}"
         val_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write(val_dir / "cases.json", lambda p: p.write_text(json.dumps(plan, ensure_ascii=False, indent=2)))
+        atomic_write(val_dir / "cases.json",
+                     lambda p: p.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"))
+        log_validation_preview(val_dir, logger)
         for tracker, run in ((wandb, wandb_run), (swanlab, swanlab_run)):
             if run:
-                payload = {f"val_fixed/{case['id']}": tracker.Image(str(val_dir / f"{case['id']}.png"))
+                payload = {f"val_fixed/{case['id']}": tracker.Image(
+                               str(val_dir / f"{case['id']}.png"), caption=case["prompt"])
                            for case in plan if (val_dir / f"{case['id']}.png").is_file()}
                 if payload:
                     _safe_log(tracker, run, payload, step, logger)
@@ -1252,7 +1321,7 @@ def print_banner(cfg, rank):
     print(f"{red}⚠️  ATTENTION BACKEND: FlashAttention 3 (fa3) [{fa3_state}]{reset}", flush=True)
     print(f"{red}    copied from /home/jovyan/pfs/users/zhanqian.wu/thirdparty → {THIRDPARTY}{reset}", flush=True)
     print(f"{red}{'=' * 74}{reset}", flush=True)
-    print("🧠 Giga-Exp stage_1 | T2V-only flow matching (T=1, video-ready)", flush=True)
+    print(f"🧠 Giga-Exp stage_1 | flow matching (T={cfg['dataset'].get('num_frames', 1)})", flush=True)
     print(f"📐 DiT: dim={model['dim']} layers={model['layers']} heads={model['heads']} ffn={model['ffn_dim']} head_dim={model['dim'] // model['heads']}", flush=True)
     atype = model.get("adaln_type") or ("dual" if model.get("mod_adaln") else "shared")
     arank = model.get("adaln_rank", 64)
@@ -1278,8 +1347,12 @@ def print_banner(cfg, rank):
     print(f"📝 Text encoder: {cfg['components']['text_encoder']['pretrained_path']}", flush=True)
     print(f"🎞️  VAE: {cfg['components']['wan_vae']['pretrained_path']} (48ch)", flush=True)
     print(f"🗃️  Dataset: {cfg['dataset']['database_path']}", flush=True)
-    print(f"    sources={len(cfg['dataset']['image_sources'])} | buckets={cfg['dataset']['buckets']} | long_edge={cfg['dataset']['long_edge']}", flush=True)
-    print(f"    edit_training={cfg['dataset']['edit_training_enabled']} | index_cache={'output/dataset_index_cache (复用)' if not cfg['dataset'].get('refresh_index_cache') else '强制重建'}", flush=True)
+    if cfg["dataset"].get("dataset_type") == "panda_video_overfit":
+        ds = cfg["dataset"]
+        print(f"    {len(ds['clips'])} clips | {ds['size_wh']} | {ds['fps']} fps", flush=True)
+    else:
+        print(f"    sources={len(cfg['dataset']['image_sources'])} | buckets={cfg['dataset']['buckets']} | long_edge={cfg['dataset']['long_edge']}", flush=True)
+        print(f"    edit_training={cfg['dataset']['edit_training_enabled']} | index_cache={'output/dataset_index_cache (复用)' if not cfg['dataset'].get('refresh_index_cache') else '强制重建'}", flush=True)
     print(f"🎚️  Scheduler: {cfg['scheduler']['type']} shift={cfg['scheduler']['shift']} | valid_shift={cfg['scheduler'].get('validation_shift')}", flush=True)
     print(f"⚙️  Optimizer: {cfg['training']['optimizer']} | lr={cfg['training']['learning_rate']} | warmup={cfg['training'].get('lr_warmup_steps')} | max_epochs={cfg['training']['max_epochs']} | cosine", flush=True)
     print(f"    global_batch={cfg['training']['batch_size_per_device']}×{cfg['distributed'].get('world_size', '?')} GPUs | precision={cfg['training'].get('mixed_precision')}", flush=True)
@@ -1480,7 +1553,17 @@ def main():
 
     with _loud_phase(rank, logger, "📦 数据集索引加载",
                      hint="(mmap 列式索引: rank0 构建/加载, 其余 rank 只读映射共享; 首次构建约数分钟, 命中缓存秒级)"):
-        data = GigaLMDBDataset(cfg["dataset"], seed=int(cfg.get("seed", 42)), index_cache_dir=str(output_dir / "dataset_index_cache"))
+        if cfg["dataset"].get("dataset_type") == "panda_video_overfit":
+            from data.datasets.panda_video_overfit import PandaVideoOverfitDataset
+            data = PandaVideoOverfitDataset(cfg["dataset"])
+        else:
+            image_cfg = cfg["dataset"]
+            if image_cfg.get("task_sample_weights"):
+                if not (image_cfg.get("edit_training_enabled") and cfg["model"].get("reference_conditioning")):
+                    raise ValueError("Mixed training requires edit_training_enabled and reference_conditioning")
+                # The original PFS/BOS stream owns only T2I records and its exact cursor.
+                image_cfg = dict(image_cfg, edit_training_enabled=False, edit_database_path=None, edit_sources=[])
+            data = GigaLMDBDataset(image_cfg, seed=int(cfg.get("seed", 42)), index_cache_dir=str(output_dir / "dataset_index_cache"))
     if rank == 0:
         _blue_print(f"📦 dataset ready: records={len(data.records)}")
         logger.info("dataset ready: records=%d buckets=%s", len(data.records), {key: len(value) for key, value in data.bucket_indices.items()})
@@ -1508,6 +1591,29 @@ def main():
     from optimizations.data_cursor_start import configure_data_cursor_start, dataset_max_steps, stamp_data_origin
     data_origin_step = configure_data_cursor_start(engine, cfg["training"], step)
     max_steps = dataset_max_steps(steps_per_epoch, max_epochs, grad_accum, data_origin_step)
+    mix = None
+    if cfg["dataset"].get("task_sample_weights"):
+        from data.datasets.reference_edit import build_manifest, EditRows, ReferenceMix
+        ds = cfg["dataset"]
+        manifest = [None, None]
+        if rank == 0:
+            try:
+                manifest[0] = str(build_manifest(ds))
+            except Exception as exc:
+                manifest[1] = repr(exc)
+        dist.broadcast_object_list(manifest, src=0)
+        if manifest[1]:
+            raise RuntimeError(f"Edit index build failed: {manifest[1]}")
+        grid = 16 * math.lcm(*cfg["model"]["patch_size"][1:])
+        rows = EditRows(ds, manifest[0], int(cfg.get("seed", 42)), grid,
+                        heldout=cfg["validation"].get("fixed", {}).get("edit_cases", ()))
+        saved = (getattr(engine, "giga_data_cursor", None) or {}).get("reference_mix")
+        mix = ReferenceMix(ds, rows, saved, step)
+        t2i_batch_sizes = set(ds.get("bucket_batch_sizes", {}).get(k, cfg["training"]["batch_size_per_device"]) for k in ds["buckets"])
+        # The base plan counts T2I requests. Budget the additional one-example edit requests.
+        expected_batch = max(t2i_batch_sizes)
+        max_steps = math.ceil(max_steps * (1 + expected_batch * mix.fraction / (1 - mix.fraction)))
+        logger.info("Edit rows=%d, target edit fraction=%.3f", rows.ends[-1], mix.fraction)
     logger.info("Data cursor start=%s dataset_origin_step=%d global_step=%d remaining_updates=%d",
                 cfg["training"].get("data_cursor_start", "auto"), data_origin_step, step, max_steps - step)
     cfg["training"]["total_steps"] = max_steps
@@ -1730,7 +1836,7 @@ def main():
         return batch, cursor, wall, read
 
     text_stream = None
-    if cfg["training"].get("prefetch_text_encoding", False):
+    if mix is None and cfg["training"].get("prefetch_text_encoding", False):
         # With CUDA CFG dropout, encoding early would reorder the training RNG draws.
         # cpu_cfg_dropout 的种子绑定 batch_offset, 与调用顺序无关, 因此预取可跨 step 边界:
         # 最后一个 micro 取出的下一 step 首个 batch, 在本步 backward/optimizer 期间完成文本编码。
@@ -1770,8 +1876,24 @@ def main():
         window = []
         prepared_text = None
         local_samples = 0
+        admitted, edit_admitted = 0, 0
         while len(window) < grad_accum:
-            if lookahead is None:
+            if mix and mix.wants_edit(samples_seen + admitted, mix.seen + edit_admitted):
+                ordinal = mix.seen + edit_admitted + rank
+                started = time.perf_counter()
+                try:
+                    batch = mix.rows.batch(ordinal)
+                    edit_error = None
+                except Exception as exc:
+                    batch, edit_error = None, exc
+                    logger.exception("Could not read edit ordinal %d", ordinal)
+                failed = torch.tensor(int(edit_error is not None), device=device)
+                dist.all_reduce(failed, op=dist.ReduceOp.MAX)
+                if failed.item():
+                    raise RuntimeError("Edit batch failed on at least one rank") from edit_error
+                seconds = time.perf_counter() - started
+                request = (batch, (0, ordinal), seconds, seconds)
+            elif lookahead is None:
                 request = fetch_microbatch(len(window), pending_batch)
             else:
                 request, prepared_text = lookahead
@@ -1782,7 +1904,8 @@ def main():
             data_read_seconds += read_seconds
             data_read_max = max(data_read_max, read_seconds)
             data_requests += 1
-            pending_batch = None
+            if batch is None or "references" not in batch:
+                pending_batch = None
             if batch is None:
                 if getattr(data_stream, "quota_exhausted", False):
                     break
@@ -1793,6 +1916,14 @@ def main():
                 # Refill this slot without consuming an optimizer/LR step.
                 continue
             consecutive_batch_skips = 0
+            if mix:
+                if "references" in batch:
+                    edit_admitted += dist.get_world_size()
+                    admitted += dist.get_world_size()
+                else:
+                    count = torch.tensor(0 if batch.get("_optional_bos_padding") else len(batch["captions"]), device=device)
+                    dist.all_reduce(count)
+                    admitted += int(count.item())
             window.append((batch, cursor))
             if not batch.get("_optional_bos_padding"):
                 local_samples += len(batch["pixel_values"])
@@ -1801,7 +1932,8 @@ def main():
             # The entire accumulation window is fetched before backward, so
             # rollback needs no optimizer/micro-step surgery.
             for unfinished, _ in reversed(window):
-                data_stream.defer_batch(unfinished)
+                if "references" not in unfinished:
+                    data_stream.defer_batch(unfinished)
             set_lr(client_optimizer, ds_optimizer, step, cfg["training"])
             break
 
@@ -1814,6 +1946,8 @@ def main():
         else:
             micro_metrics = torch.tensor([0., 0., 0., *local_io.values()], device=device, dtype=torch.float32)
         bucket_offset = micro_metrics.numel()
+        if mix:
+            task_metrics = torch.zeros(4, device=device)
         loss_scale = sample_loss_scale(local_samples, grad_accum, device)
         validation_due = (cfg["validation"].get("enabled", True) and
                           next_step % int(cfg["validation"].get("every_n_steps", 1000)) == 0)
@@ -1826,6 +1960,10 @@ def main():
                 # Wan 官方约定: encode 后标准化 z_norm = (z - mean) * latents_std_inv
                 with monitor.phase("vae"), data_step_info.phase("vae"):
                     latents = (vae.encode(pixels.to(dtype)).latent_dist.sample() - latents_mean) * latents_std_inv
+                    ref_args = {}
+                    if "references" in batch:
+                        from data.datasets.reference_edit import encode_references
+                        ref_args["reference_latents"] = encode_references(vae, batch["references"], latents_mean, latents_std_inv, dtype)
                 if prepared_text is None:
                     text, mask, cfg_dropped = encode_captions(captions, cursor)
                 else:
@@ -1850,7 +1988,7 @@ def main():
                 if next_input is not None:
                     text_stream.wait_stream(torch.cuda.current_stream(device))
             with monitor.phase("dit_forward"), data_step_info.phase("dit_forward"):
-                pred = engine(xt.to(dtype), sigma * 1000, text, mask)
+                pred = engine(xt.to(dtype), sigma * 1000, text, mask, **ref_args)
             diff_sq = (pred.float() - (noise - latents).float()).square()
             per_sample_loss = diff_sq.flatten(1).mean(1)
             loss = pred.flatten()[:0].sum().float() if padding else per_sample_loss.sum() * loss_scale
@@ -1877,13 +2015,18 @@ def main():
             # Advance DeepSpeed's micro-step counter after every successful backward.
             with monitor.phase("optimizer"), data_step_info.phase("optimizer"):
                 engine.step()
-            if tar_usage is not None and not padding:
+            if tar_usage is not None and not padding and not ref_args:
                 tar_usage.record_batch(batch)
             if sample_readout:
                 readout_payload = readout_update_metrics(engine.module.readout, readout_before)
             if padding:
                 continue
-            monitor.record_micro(latents.shape[0], math.prod(latents.shape[-3:]) // math.prod(engine.module.patch_size), mask, text.shape[1])
+            if mix:
+                offset = 2 if ref_args else 0
+                task_metrics[offset] += per_sample_loss.detach().sum()
+                task_metrics[offset+1] += len(captions)
+            visual_tokens = math.prod(latents.shape[-3:]) + sum(math.prod(r.shape[-3:]) for r in ref_args.get("reference_latents", ()))
+            monitor.record_micro(latents.shape[0], visual_tokens // math.prod(engine.module.patch_size), mask, text.shape[1])
             sigma_monitor.record_micro(sigma, per_sample_loss, mask, cfg_dropped,
                                        (pixels.shape[-1], pixels.shape[-2]),
                                        prediction=pred, latents=latents, noise=noise)
@@ -1900,13 +2043,17 @@ def main():
         # Per-bin .item() calls otherwise create a series of tiny CUDA launches
         # and host round trips at every logged update.
         global_metrics = torch.cat((micro_metrics, micro_bucket_sums, micro_bucket_counts))
+        if mix:
+            global_metrics = torch.cat((global_metrics, task_metrics))
         with data_step_info.phase("metric_sync", gpu=False):
             dist.all_reduce(global_metrics)
             global_metrics = global_metrics.tolist()
         metric_loss, metric_sigma, metric_samples = global_metrics[:3]
         global_io = dict(zip(local_io, global_metrics[3:bucket_offset])) if local_io is not None else None
         bucket_sums = global_metrics[bucket_offset:bucket_offset + SIGMA_BUCKETS]
-        bucket_counts = global_metrics[bucket_offset + SIGMA_BUCKETS:]
+        bucket_counts = global_metrics[bucket_offset + SIGMA_BUCKETS:bucket_offset + 2 * SIGMA_BUCKETS]
+        if mix:
+            mix.seen += int(global_metrics[-1])
         samples_seen += int(metric_samples)
         engine.giga_samples_seen = samples_seen
         loss_value = metric_loss / metric_samples
@@ -1970,6 +2117,13 @@ def main():
             )
             if rank == 0 and (wandb_run or swanlab_run):
                 payload = {"train/loss": loss_value, "train/lr": lr_now, "train/sigma_mean": sigma_mean, "train/samples": samples_seen}
+                if mix:
+                    for i, task in enumerate(("t2i", "ref2i")):
+                        loss_sum, count = global_metrics[-4:][2*i:2*i+2]
+                        payload[f"train/{task}_samples"] = int(count)
+                        if count:
+                            payload[f"train/{task}_loss"] = loss_sum / count
+                    payload["train/ref2i_sample_fraction"] = mix.seen / samples_seen
                 # 全局吞吐 (samples_seen 是 all_reduce 后的全局计数, 多机多卡直接正确)
                 if throughput_value is not None:
                     payload["train/samples_per_s"] = round(throughput_value, 2)
@@ -2006,22 +2160,33 @@ def main():
                 # 验证是独立的 20 步扩散推理: 先把训练碎片还回去, 防止验证阶段 OOM (每 5000 步一次, 代价可忽略)
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                pending_batch = next_training_batch(data_stream, device, logger, step, "validation")
-                if pending_batch is not None and not pending_batch.get("_optional_bos_padding"):
+                if mix:
+                    validation_batch = mix.rows.batch(rank)
+                else:
+                    pending_batch = next_training_batch(data_stream, device, logger, step, "validation")
+                    validation_batch = pending_batch
+                if validation_batch is not None and not validation_batch.get("_optional_bos_padding"):
                     if rank == 0:
                         logger.info("🔍 step=%d 每卡对 next batch 推理", step)
                     # 验证是纯前向、无集合通信, 单 rank 失败不影响其他 rank; 兜底避免 val OOM 带崩整个作业
                     try:
-                        run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtype, pending_batch, step, rank, cfg, output_dir, logger, wandb_run, swanlab_run)
+                        run_next_batch_validation(engine, vae, tokenizer, text_encoder, device, dtype, validation_batch, step, rank, cfg, output_dir, logger, wandb_run, swanlab_run)
                     except Exception as exc:
                         logger.warning("⏭️ step=%d 验证异常, 跳过本步验证 (训练继续): %s", step, repr(exc))
                         if torch.cuda.is_available():
                             torch.cuda.empty_cache()
-            fixed_cfg = cfg["validation"].get("fixed", {})
-            if (cfg["validation"].get("enabled", True) and fixed_cfg.get("enabled", False)
-                    and step % int(fixed_cfg.get("every_n_steps", cfg["validation"].get("every_n_steps", 1000))) == 0):
+            if fixed_due:
                 run_fixed_validation(engine, vae, tokenizer, text_encoder, device, dtype, step, rank,
                                      cfg, output_dir, logger, wandb_run, swanlab_run)
+        if validation_due:
+            # When both validations run, the fixed suite already synchronized
+            # the completed rank artifacts before the HTML collector reads them.
+            if checkpoint_distributed() and not fixed_due:
+                dist.barrier()
+            if rank == 0:
+                from optimizations.validation_preview import log_validation_preview
+
+                log_validation_preview(output_dir / "validation" / f"step-{step:08d}", logger)
         if step % cfg["training"].get("checkpointing_steps", 1000) == 0 or step == max_steps:
             # 跨 step 预取可能持有一个已出队但未消费的 batch; checkpoint 游标必须把它记回去,
             # 否则恢复后该 batch 会被永久跳过 (数据整体前移一格)。
@@ -2036,6 +2201,8 @@ def main():
                 engine.giga_data_cursor = data_stream.state_dict(
                     pending_batch=int(pending_batch is not None) + len(unconsumed))
             # Persist the dataset phase origin in both full-state and pure-weight metadata.
+            if mix:
+                engine.giga_data_cursor["reference_mix"] = mix.state_dict()
             stamp_data_origin(engine)
             engine.save_checkpoint(str(checkpoint_dir), tag=f"step-{step}", client_state={
                 "step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,
@@ -2053,6 +2220,8 @@ def main():
         unconsumed = [lookahead[0][0]] if lookahead is not None and lookahead[0][0] is not None else []
         engine.giga_data_cursor = gather_data_state(data_stream, pending_batch=pending_batch,
                                                     unconsumed_batches=unconsumed)
+        if mix:
+            engine.giga_data_cursor["reference_mix"] = mix.state_dict()
         stamp_data_origin(engine)
         engine.save_checkpoint(str(checkpoint_dir), tag=f"step-{step}", client_state={
             "step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,

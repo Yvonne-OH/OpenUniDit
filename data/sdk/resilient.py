@@ -30,6 +30,12 @@ def validate_runtime(cfg):
             raise ValueError('Invalid BOS async_prefetch.mode')
         if options.get('read_range', 'block') not in ('block', 'image'):
             raise ValueError('Invalid BOS async_prefetch.read_range')
+        coalesce = options.get('coalesce_ranges', False)
+        if type(coalesce) is not bool or (
+            coalesce and (options.get('read_range') != 'image' or
+                          not options.get('node_shared_cache', True))
+        ):
+            raise ValueError('BOS coalesce_ranges requires image ranges and the node cache')
         concurrency=options.get('download_concurrency_per_node',2)
         if type(concurrency) is not int or concurrency<=0:
             raise ValueError('Invalid BOS optional download concurrency')
@@ -42,12 +48,13 @@ def validate_runtime(cfg):
     BosConfig(**cfg.get('connection',{}))
     if not cfg.get('credentials_file'):
         raise ValueError('BOS credentials_file required when enabled')
-    try:
-        credentials=json.loads(Path(cfg['credentials_file']).read_text())
-        if not (credentials.get('ak') or credentials.get('accesskey')) or not (credentials.get('sk') or credentials.get('secretkey')):
-            raise ValueError('missing keys')
-    except Exception:
-        raise ValueError('BOS credentials file missing or invalid') from None
+    if not (options.get('enabled') and options.get('mode', 'pfs_backed') == 'pfs_backed'):
+        try:
+            credentials=json.loads(Path(cfg['credentials_file']).read_text())
+            if not (credentials.get('ak') or credentials.get('accesskey')) or not (credentials.get('sk') or credentials.get('secretkey')):
+                raise ValueError('missing keys')
+        except Exception:
+            raise ValueError('BOS credentials file missing or invalid') from None
     for key,default in [('max_attempts',4),('concurrency_per_node',8),('block_samples',128),
                         ('block_bytes',16*2**20),('cache_bytes',2*2**30)]:
         if type(cfg.get(key,default)) is not int or cfg.get(key,default) <= 0:
@@ -101,8 +108,18 @@ def _lease(root,name,count,deadline):
             os.close(fd)
 
 
+def _reader_key(cfg):
+    return json.dumps([os.getpid(),cfg['credentials_file'],cfg.get('connection',{})],sort_keys=True)
+
+
+def discard_reader(cfg):
+    reader = _READERS.pop(_reader_key(cfg), None)
+    if reader is not None:
+        reader.close()
+
+
 def _reader(cfg):
-    identity=json.dumps([os.getpid(),cfg['credentials_file'],cfg.get('connection',{})],sort_keys=True)
+    identity=_reader_key(cfg)
     if identity not in _READERS:
         _READERS[identity]=BosReader(cfg['credentials_file'],BosConfig(**cfg.get('connection',{})))
         while len(_READERS)>4:
@@ -113,7 +130,7 @@ def _reader(cfg):
 
 def _transient(exc):
     status=getattr(exc,'status_code',None)
-    if status is not None:return status in (408,429,500,502,503,504)
+    if status is not None:return status in (408,425,429) or 500 <= status < 600
     return isinstance(exc,(TimeoutError,ConnectionError)) or (
         isinstance(exc,BosReadError) and exc.code in {
             'ConnectionError','ConnectTimeout','ReadTimeout','ReadTimeoutError','TimeoutError',
@@ -136,12 +153,27 @@ def retry_read(read, cfg, deadline, on_retry=lambda **_:None):
     raise BosReadError('RetryBudgetExhausted') from None
 
 
-def _slice(blob,spec):
-    start=spec['offset']-spec['block_offset'];size=spec['size']
-    payload=blob[start:start+size]
-    if start<0 or len(payload)!=size or hashlib.sha256(payload).hexdigest()!=spec['sha256']:
+def _verify_image(payload, spec):
+    if len(payload) != spec['size'] or hashlib.sha256(payload).hexdigest() != spec['sha256']:
         raise BosReadError('ImageHashMismatch')
     return payload
+
+
+def _slice(blob, spec):
+    start = spec['offset'] - spec['block_offset']
+    if start < 0:
+        raise BosReadError('ImageHashMismatch')
+    return _verify_image(blob[start:start + spec['size']], spec)
+
+
+def _read_cached_image(path, spec):
+    start = spec['offset'] - spec['block_offset']
+    size = spec['size']
+    if start < 0 or size <= 0 or start + size > spec['block_size']:
+        raise BosReadError('ImageHashMismatch')
+    with path.open('rb') as block:
+        block.seek(start)
+        return _verify_image(block.read(size), spec)
 
 
 def _publish(root,path,blob,cfg,deadline):
@@ -199,6 +231,26 @@ def _read_block(reader, spec, cfg, deadline, on_retry=None):
     return chunks[0] if len(chunks) == 1 else b''.join(chunks)
 
 
+def adjacent_ranges(specs):
+    """Group already pending image ranges from the same TAR and connection."""
+    group = []
+    for spec in sorted(specs, key=lambda spec: spec['block_offset']):
+        start = spec['block_offset']
+        end = start + spec['block_size']
+        if group:
+            connection = spec['runtime'].get('connection', {})
+            max_bytes = min(8 * 2**20, connection.get('max_range_bytes', MAX_REQUEST_BYTES))
+            if start - group_end > 64 * 2**10 or max(group_end, end) - group_start > max_bytes or len(group) == 16:
+                yield group
+                group = []
+        if not group:
+            group_start, group_end = start, end
+        group.append(spec)
+        group_end = max(group_end, end)
+    if group:
+        yield group
+
+
 def cache_range_spec(spec, runtime):
     """Select the cache range at runtime without changing the dataset index."""
     options = runtime.get('async_prefetch', {})
@@ -225,8 +277,7 @@ def read_sample(spec,deadline=float('inf')):
     # Bounded striped locks avoid one lock inode per sample or shard.
     with _lease(root,f'block-{int(key[:8],16)%256}',1,deadline):
         try:
-            blob=path.read_bytes()
-            payload=_slice(blob,spec)
+            payload=_read_cached_image(path,spec)
             try:os.utime(path,None)
             except FileNotFoundError:pass
             return payload

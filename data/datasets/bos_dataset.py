@@ -1,11 +1,21 @@
 """Opt-in immutable BOS manifest rows mixed into the existing TAR index."""
+import fcntl
 import hashlib
 import json
 import time
 from pathlib import Path
 
+import numpy as np
+
 from data.datasets.tar_database import TarParquetDataset
 from data.sdk.limits import MAX_IMAGE_BYTES
+
+
+_CAPTION_FIELDS = {
+    'long': (('long', 'caption'),),
+    'long_and_short': (('long', 'caption'), ('short', 'caption_medium')),
+    'multilingual': (('en', 'caption'), ('zh', 'caption_zh'), ('native', 'caption_native')),
+}
 
 
 def enabled(cfg):
@@ -13,6 +23,52 @@ def enabled(cfg):
     if type(value) is not bool:
         raise ValueError('bos_dataset.enabled must be bool')
     return value
+
+
+def _checked_manifest(path, expected=None):
+    path = Path(path)
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected is None:
+        expected = path.with_name(path.name + '.sha256').read_text().strip()
+    if digest != expected:
+        raise ValueError(f'BOS manifest digest mismatch: {path.name}')
+    return digest, json.loads(raw)
+
+
+def _select_batches(path):
+    import yaml
+
+    path = Path(path)
+    selection = yaml.safe_load(path.read_text())
+    parts = selection['parts']
+    if not isinstance(parts, list) or not parts or not all(isinstance(p, str) for p in parts):
+        raise ValueError('BOS batch selection requires a nonempty list of part names')
+    if len(parts) != len(set(parts)):
+        raise ValueError('Duplicate part in BOS batch selection')
+    catalog_path = path.parent / selection['catalog']
+    _, catalog = _checked_manifest(catalog_path)
+    digest, manifest = _checked_manifest(catalog_path.parent / catalog['manifest'])
+    if digest != catalog['manifest_sha256']:
+        raise ValueError('BOS batch catalog refers to a different manifest version')
+    registered = catalog['parts']
+    selected = set()
+    for part in parts:
+        if part not in registered:
+            raise ValueError(f'Unknown BOS batch: {part}')
+        selected.update(registered[part]['tar_keys'])
+    shards = manifest['shards']
+    available = {shard['key'] for shard in shards}
+    if len(available) != len(shards) or not selected or not selected <= available:
+        raise ValueError('BOS batch selection contains invalid TAR keys')
+    if selected != available:
+        # Retain the original order and make equivalent selections share a
+        # cache key, including selections that contain aliases for a TAR.
+        kept = [shard for shard in shards if shard['key'] in selected]
+        identity = json.dumps([digest, [shard['key'] for shard in kept]])
+        digest = hashlib.sha256(identity.encode()).hexdigest()
+        manifest = dict(manifest, shards=kept)
+    return digest, manifest
 
 
 def load_sources(cfg):
@@ -26,21 +82,26 @@ def load_sources(cfg):
         if name in names:
             raise ValueError('Duplicate BOS source name')
         names.add(name)
-        raw = Path(source['manifest']).read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        expected = source.get('sha256')
-        if expected is None:
-            expected = Path(str(source['manifest']) + '.sha256').read_text().strip()
-        if digest != expected:
-            raise ValueError('BOS manifest digest mismatch; publish a new immutable version')
-        manifest = json.loads(raw)
+        active = source.get('enabled', True)
+        if type(active) is not bool:
+            raise ValueError(f'BOS source enabled must be bool: {name}')
+        if not active:
+            continue
+        if 'batch_selection' in source:
+            if 'manifest' in source or 'sha256' in source:
+                raise ValueError(f'Use only batch_selection for BOS source {name}')
+            digest, manifest = _select_batches(source['batch_selection'])
+        else:
+            digest, manifest = _checked_manifest(source['manifest'], source.get('sha256'))
         if not manifest.get('shards'):
             raise ValueError('BOS source manifest has no shards')
-        mode = cfg.get('caption_mode', 'long')
-        if mode not in ('long', 'long_and_short'):
-            raise ValueError('Invalid BOS caption_mode')
+        mode = source.get('caption_mode', cfg.get('caption_mode', 'long'))
+        if mode not in _CAPTION_FIELDS:
+            raise ValueError(f'Invalid BOS caption_mode for source {name}')
         manifest['_caption_mode'] = mode
         result.append((name, digest, manifest))
+    if not result:
+        raise ValueError('No active BOS sources. Set bos_dataset.enabled to false to use PFS only.')
     return result
 
 
@@ -66,6 +127,7 @@ def build_rows(sources, block_samples=128, block_bytes=16*2**20):
     records = []
     seen = set()
     for name, digest, manifest in sources:
+        fields = _CAPTION_FIELDS[manifest.get('_caption_mode', 'long')]
         for shard in manifest['shards']:
             bucket, key = shard['bucket'], shard['key']
             if not key.endswith('.tar'):
@@ -87,19 +149,15 @@ def build_rows(sources, block_samples=128, block_bytes=16*2**20):
             for block in blocks:
                 start=block[0]['off']; size=block[-1]['off']+block[-1]['size']-start
                 for row in block:
-                    mode = manifest.get('_caption_mode', 'long')
-                    captions = [('long', row['caption'])]
-                    if mode == 'long_and_short':
-                        short = row.get('caption_medium')
-                        if not isinstance(short, str) or not short.strip():
-                            raise ValueError('BOS long_and_short requires normalized caption_medium')
-                        captions.append(('short', short))
-                    for variant, caption in captions:
-                        ident=(bucket,key,row['off'],caption) if mode == 'long' else (bucket,key,row['off'],variant,caption)
+                    for variant, field in fields:
+                        caption = row.get(field)
+                        if not isinstance(caption, str) or not caption.strip():
+                            raise ValueError(f'BOS source {name} requires normalized {field}')
+                        ident=(bucket,key,row['off'],caption) if len(fields) == 1 else (bucket,key,row['off'],variant,caption)
                         if ident in seen:
                             raise ValueError('Duplicate BOS sample across source manifests')
                         seen.add(ident)
-                        if len(row['sha256']) != 64 or not caption.strip() or min(row['w'],row['h']) <= 0:
+                        if len(row['sha256']) != 64 or min(row['w'],row['h']) <= 0:
                             raise ValueError('BOS row needs sha256, caption and dimensions')
                         sample_id=int.from_bytes(hashlib.sha256(json.dumps(ident).encode()).digest()[:8],'big') & ((1<<63)-1)
                         records.append(dict(sample_id=sample_id,source=source,is_edit=False,
@@ -108,6 +166,38 @@ def build_rows(sources, block_samples=128, block_bytes=16*2**20):
                             metadata={'bos':{'bucket':bucket,'key':key,'offset':row['off'],'size':row['size'],
                                 'sha256':row['sha256'],'manifest_sha256':digest,'block_offset':start,'block_size':size}}))
     return records
+
+
+def _stable_bucket_csr(ids, groups, progress=None):
+    """Place row IDs in their small integer buckets in original row order."""
+    chunk_size = 2**20
+    counts = np.zeros(groups, dtype=np.int64)
+    if progress is not None:
+        progress.set_postfix_str("计数", refresh=False)
+    for start in range(0, len(ids), chunk_size):
+        chunk = ids[start:start + chunk_size]
+        counts += np.bincount(chunk, minlength=groups)
+        if progress is not None:
+            progress.update(len(chunk))
+    offsets = np.empty(groups + 1, dtype=np.int64)
+    offsets[0] = 0
+    np.cumsum(counts, out=offsets[1:])
+    values = np.empty(len(ids), dtype=np.int32)
+    cursors = offsets[:-1].copy()
+    populated = np.flatnonzero(counts).tolist()
+    if progress is not None:
+        progress.set_postfix_str("稳定分组", refresh=False)
+    for start in range(0, len(ids), chunk_size):
+        chunk = ids[start:start + chunk_size]
+        for group in populated:
+            rows = np.flatnonzero(chunk == group)
+            rows += start
+            end = cursors[group] + len(rows)
+            values[cursors[group]:end] = rows
+            cursors[group] = end
+        if progress is not None:
+            progress.update(len(chunk))
+    return offsets, values
 
 
 class BosMixedTarDataset(TarParquetDataset):
@@ -122,6 +212,33 @@ class BosMixedTarDataset(TarParquetDataset):
         # Metadata manifests are only needed while constructing/loading the index.
         self.bos_sources = None
 
+    def _build_bucket_index(self, index_store, max_samples, max_edit_samples, edit_ratio):
+        runtime_dir = self._runtime_cache_dir(max_samples, max_edit_samples, edit_ratio)
+        if self._load_runtime_cache(runtime_dir, index_store):
+            return
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        with (runtime_dir / ".build.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(f"BOS_RUNTIME_INDEX_WAIT {runtime_dir}", flush=True)
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            if self._load_runtime_cache(runtime_dir, index_store):
+                return
+            print(f"BOS_RUNTIME_INDEX_BUILD {runtime_dir}", flush=True)
+            super()._build_bucket_index(index_store, max_samples, max_edit_samples, edit_ratio)
+
+    def _group_indices_mmap(self, runtime_dir, name, ids, groups):
+        from tqdm.auto import tqdm
+
+        label = "分辨率索引" if name == "bucket" else "训练模式索引"
+        with tqdm(desc=f"BOS {label}", total=2 * len(ids), unit="行", unit_scale=True,
+                  mininterval=2, dynamic_ncols=True) as progress:
+            offsets, values = _stable_bucket_csr(ids, groups, progress)
+        offsets = self._ensure_mmap_array(runtime_dir / f"{name}_off.npy", offsets)
+        values = self._ensure_mmap_array(runtime_dir / f"{name}_vals.npy", values)
+        return offsets, values
+
     def _index_fingerprint(self, *args, **kwargs):
         base=super()._index_fingerprint(*args, **kwargs)
         if getattr(self, '_pfs_only', False):
@@ -129,6 +246,10 @@ class BosMixedTarDataset(TarParquetDataset):
         spec={'base':base,'bos_version':1,'sources':[(n,d) for n,d,_ in self.bos_sources],
               'caption_mode':self.bos_config.get('caption_mode','long'),
               'block_samples':self.bos_config.get('block_samples',128),'block_bytes':self.bos_config.get('block_bytes',16*2**20)}
+        overrides = [(name, m['_caption_mode']) for name, _, m in self.bos_sources
+                     if m['_caption_mode'] != spec['caption_mode']]
+        if overrides:
+            spec['source_caption_modes'] = overrides
         return hashlib.sha256(json.dumps(spec,sort_keys=True).encode()).hexdigest()
 
     def _read_parquet(self, path, sources, is_edit, lmdb_root, limit=None, t2i=False):
@@ -212,7 +333,7 @@ class _BosRows:
     def __init__(self,owner):
         self.owner=owner;self.total=0;seen=set();self.shards=0
         for name,digest,m in owner.bos_sources:
-            factor=2 if m.get('_caption_mode')=='long_and_short' else 1
+            factor=len(_CAPTION_FIELDS[m.get('_caption_mode', 'long')])
             for shard in m['shards']:
                 key=(shard['bucket'],shard['key'])
                 if key in seen:raise ValueError('Duplicate BOS TAR across source manifests')

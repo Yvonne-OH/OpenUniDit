@@ -1,15 +1,19 @@
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 from pathlib import Path
 import queue
 import threading
 import time
 from urllib.parse import urlsplit
+from unittest.mock import MagicMock, Mock
 
-from data.sdk.async_cache import BlockPrefetcher, new_cache, remove_cache
+from data.sdk.async_cache import BlockPrefetcher, _range_fetch, new_cache, remove_cache
+from data.sdk.bos import BosReadError
 from data.sdk.node_cache import NodeCache
 from data.sdk.node_download import NodeDownloadClient
-from data.sdk.resilient import block_key
+from data.sdk.resilient import _read_cached_image, adjacent_ranges, block_key
 from test_bos_optional import MixedDataset, Tests
 
 
@@ -36,6 +40,114 @@ class NodePipeline(Tests):
         self.assertEqual(sorted(values), list(range(10)))
         self.assertEqual(self.network['calls'], 1)
         self.assertEqual(stream.summary()['unconsumed_bos_batches'], 0)
+
+    def test_block_range_serves_multiple_images_and_batches_with_one_get(self):
+        class SameTar(MixedDataset):
+            def bos_prefetch_specs(self, indices):
+                return [specs[index % len(specs)] for index in indices if index in self.bos]
+
+        midpoint = len(self.blob) // 2
+        ranges = ((0, self.blob[:midpoint]), (midpoint, self.blob[midpoint:]))
+        specs = [dict(self.spec, offset=offset, size=len(payload),
+                      sha256=hashlib.sha256(payload).hexdigest()) for offset, payload in ranges]
+        self.cfg['async_prefetch']['read_range'] = 'block'
+        stream = self.stream(SameTar(self.cfg, self.spec, pfs=8, bos=4))
+        deadline = time.monotonic() + 10
+        while stream._bos_queue.qsize() < 2 and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(stream._bos_queue.qsize(), 2, stream._bos_error)
+        values = [sample for batch in self.drain(stream) for sample in batch['values']]
+        self.assertEqual(sorted(values), list(range(12)))
+        self.assertEqual(self.network['calls'], 1)
+        self.assertEqual(stream.summary()['unconsumed_bos_batches'], 0)
+
+    def test_cached_decode_reads_only_the_selected_image(self):
+        payload = b'selected image'
+        prefix = b'previous image'
+        blob = prefix + payload + b'following image'
+        block = Mock(wraps=io.BytesIO(blob))
+        path = MagicMock()
+        path.open.return_value.__enter__.return_value = block
+        spec = dict(block_offset=4096, block_size=len(blob), offset=4096 + len(prefix),
+                    size=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+        self.assertEqual(_read_cached_image(path, spec), payload)
+        block.seek.assert_called_once_with(len(prefix))
+        block.read.assert_called_once_with(len(payload))
+        with self.assertRaises(BosReadError):
+            _read_cached_image(path, dict(spec, sha256='0' * 64))
+
+    def test_node_coalesces_ranges_across_ranks_and_isolates_bad_sha(self):
+        root = Path(self.cfg['cache_dir'])
+        root.mkdir()
+        runtime = dict(self.cfg, node_cache_dir=str(root / 'shared-v1'),
+                       node_cache_bytes=4 * len(self.blob), concurrency_per_node=2)
+        runtime['async_prefetch'] = dict(runtime['async_prefetch'], read_range='image', coalesce_ranges=True)
+        cache = NodeCache(runtime)
+        owners = [new_cache(root, rank) for rank in range(2)]
+        clients = [NodeDownloadClient(owner, 2) for owner, _ in owners]
+        midpoint = len(self.blob) // 2
+        specs = []
+        for index, (owner, _) in enumerate(owners):
+            start, end = (0, midpoint) if index == 0 else (midpoint, len(self.blob))
+            specs.append(dict(self.spec, offset=start, size=end - start, block_offset=start,
+                              block_size=end - start, runtime=dict(runtime, cache_dir=str(owner)),
+                              sha256=hashlib.sha256(self.blob[start:end]).hexdigest() if index == 0 else '0' * 64))
+        try:
+            for (owner, _), client, spec in zip(owners, clients, specs):
+                self.assertTrue(cache.reserve(owner, {block_key(spec): spec['block_size']}))
+                client.submit(spec)
+            replies = {}
+            deadline = time.monotonic() + 12
+            while len(replies) < len(clients) and time.monotonic() < deadline:
+                for index, client in enumerate(clients):
+                    if index not in replies:
+                        try:
+                            replies[index] = client.poll()
+                        except queue.Empty:
+                            continue
+                time.sleep(.01)
+            self.assertEqual(replies, {0: [True, None, None], 1: [False, 'ImageHashMismatch', None]})
+            self.assertEqual(self.network['calls'], 1)
+            self.assertTrue((owners[0][0] / (block_key(specs[0]) + '.block')).is_file())
+            self.assertFalse((owners[1][0] / (block_key(specs[1]) + '.block')).exists())
+        finally:
+            for client, (owner, fd) in zip(clients, owners):
+                client.close()
+                remove_cache(owner, fd)
+
+    def test_coalesced_416_falls_back_to_exact_ranges(self):
+        cache = Mock()
+        first = dict(self.spec, block_offset=0, block_size=3)
+        second = dict(self.spec, block_offset=5, block_size=3)
+        cache.fetch.side_effect = [BosReadError('HTTPError', 416), b'abc', BosReadError('HTTPError', 416)]
+        fetch = _range_fetch(cache, [first, second])
+        self.assertEqual(fetch(first, 100), b'abc')
+        with self.assertRaises(BosReadError) as error:
+            fetch(second, 100)
+        self.assertEqual(error.exception.status_code, 416)
+        self.assertEqual([(c.args[0]['block_offset'], c.args[0]['block_size'])
+                          for c in cache.fetch.call_args_list], [(0, 8), (0, 3), (5, 3)])
+
+    def test_coalesced_403_does_not_retry_each_image(self):
+        cache = Mock()
+        first = dict(self.spec, block_offset=0, block_size=3)
+        second = dict(self.spec, block_offset=5, block_size=3)
+        cache.fetch.side_effect = BosReadError('AccessDenied', 403)
+        fetch = _range_fetch(cache, [first, second])
+        for spec in (first, second):
+            with self.assertRaises(BosReadError) as error:
+                fetch(spec, 100)
+            self.assertEqual(error.exception.status_code, 403)
+        cache.fetch.assert_called_once()
+
+    def test_coalescing_obeys_gap_and_http_range_limit(self):
+        runtime = {'connection': {'max_range_bytes': 128 * 2**10}}
+        first = dict(self.spec, runtime=runtime, block_offset=0, block_size=64 * 2**10)
+        second = dict(first, block_offset=64 * 2**10)
+        third = dict(first, block_offset=128 * 2**10)
+        fourth = dict(first, block_offset=256 * 2**10 + 1)
+        self.assertEqual(list(adjacent_ranges([fourth, second, third, first])),
+                         [[first, second], [third], [fourth]])
 
     def test_node_pool_is_shared_and_deduplicates_requests(self):
         root = Path(self.cfg['cache_dir'])

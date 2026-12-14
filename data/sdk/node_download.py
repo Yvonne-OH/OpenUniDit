@@ -10,11 +10,12 @@ import json
 import os
 from pathlib import Path
 import queue
+import random
 import subprocess
 import sys
 import time
 
-from .resilient import _event, _root, block_key
+from .resilient import _event, _root, adjacent_ranges, block_key
 
 
 _CACHE_IDLE_SECONDS = 30.
@@ -107,11 +108,14 @@ class NodeDownloadClient:
         raise queue.Empty
 
     def close(self):
-        for slot in self.submitted:
-            _request_path(self.owner, slot).unlink(missing_ok=True)
-        self.submitted.clear()
+        for slot in list(self.submitted):
+            self.cancel(slot)
         if self.child is not None:
             self.child.poll()
+
+    def cancel(self, slot):
+        _request_path(self.owner, slot).unlink(missing_ok=True)
+        self.submitted.pop(slot, None)
 
 
 def _live_owner(owner):
@@ -156,14 +160,104 @@ def _reclaim_stopped_caches(root):
             _event(root, 'node_cache_reclaim_error', error=type(exc).__name__)
 
 
+class EndpointGate:
+    """One breaker per node. Heartbeats and cached decode remain independent."""
+
+    def __init__(self, root):
+        self.root = root
+        self.failures = 0
+        self.retry_at = 0.
+        self.delay = 30.
+        self.probe = None
+
+    def limit(self, free, active, now):
+        if not self.retry_at:
+            return free
+        return free[:1] if not active and now >= self.retry_at else []
+
+    def started(self, worker):
+        if self.retry_at:
+            self.probe = worker
+
+    def finish(self, worker, result, now):
+        from .async_cache import endpoint_failure
+
+        probing = worker is self.probe
+        if probing:
+            self.probe = None
+        if result is None or (self.retry_at and not probing):
+            return
+        ok, code, status = result
+        if not ok and endpoint_failure(code, status):
+            self.failures += 1
+            if probing or self.failures >= 4:
+                wait = self.delay + random.uniform(0., self.delay * .25)
+                self.retry_at = now + wait
+                self.delay = min(300., self.delay * 2)
+                _event(self.root, 'node_endpoint_backoff', code=code, status=status,
+                       cooldown_seconds=round(wait, 2))
+        elif ok or (probing and status is not None):
+            if probing:
+                _event(self.root, 'node_endpoint_recovered')
+            self.failures = 0
+            self.retry_at = 0.
+            self.delay = 30.
+        elif probing:
+            self.retry_at = now + self.delay
+
+
+def _coalescing_identity(spec):
+    cfg = spec['runtime']
+    options = cfg.get('async_prefetch', {})
+    if (not options.get('coalesce_ranges') or options.get('read_range') != 'image'
+            or not cfg.get('node_cache_dir') or spec['offset'] != spec['block_offset']
+            or spec['size'] != spec['block_size']):
+        return None
+    return (spec['bucket'], spec['key'], spec['manifest_sha256'],
+            {key: value for key, value in cfg.items() if key != 'cache_dir'})
+
+
+def _take_group(first, pending, busy_blocks):
+    spec = first[2]
+    identity = _coalescing_identity(spec)
+    if identity is None:
+        return [first]
+    candidates = {id(spec): first}
+    keys = {first[3], *busy_blocks}
+    for jobs in pending.values():
+        for job in jobs:
+            if job[3] not in keys and _coalescing_identity(job[2]) == identity:
+                candidates[id(job[2])] = job
+                keys.add(job[3])
+    group = next(group for group in adjacent_ranges(job[2] for job in candidates.values())
+                 if any(member is spec for member in group))
+    joined = [candidates[id(member)] for member in group if member is not spec]
+    for job in joined:
+        owner = job[0].parent
+        pending[owner].remove(job)
+        if not pending[owner]:
+            del pending[owner]
+    return [first, *joined]
+
+
+def _complete(live, outcomes, completed):
+    for (request, request_id, _, _), outcome in zip(live, outcomes):
+        try:
+            _write(_result_path(request), [request_id, outcome])
+        except FileNotFoundError:
+            pass
+        completed[request] = request_id
+
+
 def _serve(root, concurrency):
-    from .async_cache import DownloadProcess
+    from .async_cache import DownloadProcess, PrefetchFailure, endpoint_failure
     workers = [DownloadProcess() for _ in range(concurrency)]
     active = {}
     last_scheduled = {}
     completed = {}
     sequence = 0
     peak_active = 0
+    gate = EndpointGate(root)
     idle_since = time.monotonic()
     next_heartbeat = 0.
     next_cache_sweep = idle_since + _CACHE_SWEEP_SECONDS
@@ -179,28 +273,33 @@ def _serve(root, concurrency):
             owners = {p for p in root.glob('async-rank*') if _live_owner(p)}
             last_scheduled = {p: n for p, n in last_scheduled.items() if p in owners}
             completed = {p: n for p, n in completed.items() if p.parent in owners}
-            for worker, (request, request_id, _) in list(active.items()):
-                if request.parent not in owners or not request.is_file():
+            for worker, jobs in list(active.items()):
+                live = [job for job in jobs if job[0].parent in owners and job[0].is_file()]
+                result_for_gate = None
+                if not live:
                     worker.close()
                 else:
                     try:
                         result = worker.poll()
                     except queue.Empty:
                         continue
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, PrefetchFailure):
                         worker.close()
                         result = False, 'PrefetchDeadline', None
-                    try:
-                        _write(_result_path(request), [request_id, result])
-                    except FileNotFoundError:
-                        pass
-                    completed[request] = request_id
+                    outcomes = result['outcomes'] if isinstance(result, dict) else [result] * len(jobs)
+                    by_request = {job[0]: outcome for job, outcome in zip(jobs, outcomes)}
+                    live_outcomes = [by_request[job[0]] for job in live]
+                    _complete(live, live_outcomes, completed)
+                    result_for_gate = next((outcome for outcome in live_outcomes
+                                            if not outcome[0] and endpoint_failure(*outcome[1:])),
+                                           next((outcome for outcome in live_outcomes if outcome[0]), live_outcomes[0]))
+                gate.finish(worker, result_for_gate, now)
                 del active[worker]
 
-            free = [worker for worker in workers if worker not in active]
+            free = gate.limit([worker for worker in workers if worker not in active], active, now)
             if free:
-                busy_slots = {request for request, _, _ in active.values()}
-                busy_blocks = {key for _, _, key in active.values()}
+                busy_slots = {job[0] for jobs in active.values() for job in jobs}
+                busy_blocks = {job[3] for jobs in active.values() for job in jobs}
                 pending = {}
                 for owner in owners:
                     ready = []
@@ -234,20 +333,22 @@ def _serve(root, concurrency):
                             break
                     if choice is None:
                         break
-                    request, request_id, spec, key = choice
+                    # A recovering endpoint gets one exact request as a probe.
+                    jobs = [choice] if gate.retry_at else _take_group(choice, pending, busy_blocks)
                     try:
-                        worker.submit(spec)
-                    except OSError:
+                        if len(jobs) == 1:
+                            worker.submit(choice[2])
+                        else:
+                            worker.submit_group([job[2] for job in jobs])
+                    except (OSError, PrefetchFailure):
                         worker.close()
-                        try:
-                            _write(_result_path(request), [request_id, [False, 'PrefetchDeadline', None]])
-                        except FileNotFoundError:
-                            pass
-                        completed[request] = request_id
+                        _complete(jobs, [(False, 'PrefetchDeadline', None)] * len(jobs), completed)
                     else:
-                        active[worker] = request, request_id, key
-                        busy_blocks.add(key)
-                    last_scheduled[request.parent] = sequence
+                        gate.started(worker)
+                        active[worker] = jobs
+                        busy_blocks.update(job[3] for job in jobs)
+                    for job in jobs:
+                        last_scheduled[job[0].parent] = sequence
                     sequence += 1
             if len(active) > peak_active:
                 peak_active = len(active)

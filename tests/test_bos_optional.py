@@ -70,20 +70,74 @@ class Tests(unittest.TestCase):
         self.assertEqual(stream.state_dict(), before)
         self.assertEqual(state['bos_remaining_batches'], 20)
 
-    def test_403_disables_only_bos(self):
+    def test_403_uses_pfs_and_recovers(self):
         self.network['status']=403
-        slots = self.cfg['async_prefetch'].get('download_concurrency_per_node', 2)
+        self.cfg['async_prefetch']['retry_cooldown_seconds']=.15
         s=self.stream()
         deadline=time.monotonic()+3
-        while s._bos_error is None and time.monotonic()<deadline:time.sleep(.02)
-        self.assertIsNotNone(s._bos_error)
-        values=[i for b in self.drain(s) for i in b['values']]
-        self.assertEqual(sorted(values),list(range(40)))
-        self.assertIn('status=403', s._bos_error)
-        # Requests already in flight may finish. A fatal status cannot enqueue
-        # another round or cause PFS to lose a batch.
+        while not self.network['calls'] and time.monotonic()<deadline:time.sleep(.02)
         self.assertGreaterEqual(self.network['calls'], 1)
-        self.assertLessEqual(self.network['calls'], slots)
+        first=s.next_batch()
+        self.assertTrue(all(i<40 for i in first['values']))
+        self.network['status']=206
+        deadline=time.monotonic()+8
+        while not s._bos_queue.qsize() and time.monotonic()<deadline:time.sleep(.02)
+        self.assertGreater(s._bos_queue.qsize(),0,s._bos_error)
+        # Ready batches still obey the configured mix. At most the first
+        # three PFS choices make room for one BOS batch in this fixture.
+        for _ in range(4):
+            if all(i>=40 for i in s.next_batch()['values']):
+                break
+        else:
+            self.fail('Recovered BOS was never selected')
+
+    def test_missing_object_defers_only_one_batch_and_preserves_checkpoint_quota(self):
+        self.network['missing_objects']=('12.tar',)
+        s=self.stream(MixedDataset(self.cfg,self.spec,pfs=12,bos=8))
+        deadline=time.monotonic()+8
+        while (s._bos_deferred<1 or s._bos_queue.qsize()<2) and time.monotonic()<deadline:
+            time.sleep(.02)
+        values=[]
+        while True:
+            time.sleep(.06)
+            try:values.extend(s.next_batch()['values'])
+            except DataQuotaExhausted:break
+        self.assertEqual(s._bos_deferred,1)
+        self.assertEqual(s.summary()['unconsumed_bos_batches'],1)
+        self.assertEqual(len(values),18)
+        self.assertEqual(len(set(values)),18)
+        self.assertNotIn(12,values)
+        state=s.state_dict()
+        s.close()
+        self.network['missing_objects']=()
+        restarted=self.stream(MixedDataset(self.cfg,self.spec,pfs=12,bos=8),state)
+        deadline=time.monotonic()+8
+        while not restarted._bos_queue.qsize() and time.monotonic()<deadline:
+            time.sleep(.02)
+        tail=restarted.next_batch()
+        self.assertEqual(sorted(values+tail['values']),list(range(20)))
+        self.assertEqual(restarted.summary()['unconsumed_bos_batches'],0)
+
+    def test_killed_bos_decoder_rebuilds_without_replaying_buffered_batches(self):
+        self.cfg['async_prefetch']['recovery_min_seconds']=.05
+        self.cfg['async_prefetch']['recovery_max_seconds']=.2
+        s=self.stream(MixedDataset(self.cfg,self.spec,pfs=32,bos=12))
+        deadline=time.monotonic()+8
+        while not s._bos_queue.qsize() and time.monotonic()<deadline:
+            time.sleep(.02)
+        self.assertGreater(s._bos_queue.qsize(),0,s._bos_error)
+        s._bos_stream.iterator.raw._workers[0].kill()
+        values=[]
+        deadline=time.monotonic()+10
+        while not s._bos_restarts and time.monotonic()<deadline and s._pfs_remaining>2:
+            values.extend(s.next_batch()['values'])
+            time.sleep(.12)
+        self.assertGreaterEqual(s._bos_restarts,1,s._bos_error)
+        while True:
+            time.sleep(.12)
+            try:values.extend(s.next_batch()['values'])
+            except DataQuotaExhausted:break
+        self.assertEqual(sorted(values),list(range(44)))
 
     def test_ready_bos_and_exact_pending_resume(self):
         data=MixedDataset(self.cfg,self.spec,pfs=20,bos=8)
@@ -195,6 +249,8 @@ class Tests(unittest.TestCase):
     def test_failed_bos_startup_leaves_pfs_usable(self):
         with patch('optimizations.bos_ready_stream.BosReadyDataStream',side_effect=OSError('fixture')):
             s=self.stream()
+            deadline=time.monotonic()+3
+            while s._bos_error is None and time.monotonic()<deadline:time.sleep(.02)
         self.assertEqual(len(self.drain(s)),20)
         self.assertEqual(s._bos_error,'OSError')
 

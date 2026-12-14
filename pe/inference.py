@@ -11,10 +11,13 @@ import torch
 import yaml
 from accelerate import dispatch_model
 from peft import PeftModel
+from tqdm import tqdm
 from transformers import AutoTokenizer, Qwen4MoeForConditionalGeneration
 
-from prompt_format import prefix, editor_prefix, check_prefix
-from refinement import framing_fallback, keep_reason, refine
+from prompt_format import FORMAT_VERSION, prefix, check_prefix, repair_prefix
+from scene_translation import (extraction_prefix, mask_scene, mask_unquoted, restore_scene,
+                               translation_prefix, unquoted_text_cues)
+from refinement import rejection_reason
 
 
 class FrozenHostEmbedding(torch.nn.Module):
@@ -62,7 +65,7 @@ def load_model(base, adapter):
 
 
 @torch.inference_mode()
-def generate(model, tokenizer, prompts, limit, formatter, effort, reasoning_budget):
+def generate(model, tokenizer, prompts, limit, formatter, effort, reasoning_budget, stage):
     eos = tokenizer.convert_tokens_to_ids("<|im_end|>")
     pad = eos if tokenizer.pad_token_id is None else tokenizer.pad_token_id
     thinking = effort != "off"
@@ -88,8 +91,20 @@ def generate(model, tokenizer, prompts, limit, formatter, effort, reasoning_budg
             return scores
         extra["logits_processor"] = [finish_thinking]
     token_limit = limit + (reasoning_budget + 1 if thinking else 0)
-    out = model.generate(input_ids=batch, attention_mask=mask, do_sample=False, use_cache=True,
-                         max_new_tokens=token_limit, eos_token_id=eos, pad_token_id=pad, **extra)
+    terminal = sys.stderr.isatty()
+    with tqdm(total=token_limit, desc=f"{stage} · {len(prompts)} 条",
+              bar_format="{desc} |{bar}| {n_fmt}/{total_fmt} 解码步上限 [{elapsed}, {rate_fmt}]",
+              unit="步", file=sys.stderr, dynamic_ncols=True, mininterval=0.5 if terminal else 10,
+              position=1 if terminal else 0, leave=not terminal, colour="cyan") as tokens:
+        def show_progress(input_ids, scores):
+            # Tensor shapes are host metadata. Reading token values would synchronize the GPU.
+            tokens.update(input_ids.shape[1] - width - tokens.n)
+            return scores
+
+        extra.setdefault("logits_processor", []).append(show_progress)
+        out = model.generate(input_ids=batch, attention_mask=mask, do_sample=False, use_cache=True,
+                             max_new_tokens=token_limit, eos_token_id=eos, pad_token_id=pad, **extra)
+        tokens.update(out.shape[1] - width - tokens.n)
     for seq in out[:, width:].tolist():
         ended = eos in seq
         if ended:
@@ -112,8 +127,8 @@ def generate(model, tokenizer, prompts, limit, formatter, effort, reasoning_budg
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--prompt", action="append", help="English image prompt; repeat for a batch")
-    group.add_argument("--stdin", action="store_true", help="Read a JSON array of English prompts")
+    group.add_argument("--prompt", action="append", help="Image prompt; repeat for a batch")
+    group.add_argument("--stdin", action="store_true", help="Read a JSON array of image prompts")
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
     parser.add_argument("--adapter", type=Path, help="Pin a specific LoRA directory")
     parser.add_argument("--max-new-tokens", type=int)
@@ -125,93 +140,120 @@ def main():
         parser.error("Expected a nonempty array of nonempty prompts")
     limit = cfg["max_new_tokens"] if args.max_new_tokens is None else args.max_new_tokens
     size = cfg["batch_size"]
+    min_words = cfg.get("long_caption_min_words", 150)
     if limit < 1 or size < 1:
         parser.error("max_new_tokens and batch_size must be positive")
     adapter = resolve_adapter(Path(cfg["training_run"]), args.adapter)
     base = cfg["base_model"]
-    policy = {"max_added_words": 48, **cfg.get("refinement", {})}
-    if policy["max_added_words"] < 6:
-        parser.error("refinement requires max_added_words >= 6")
     effort = cfg.get("reasoning_effort", "high")
     budget = int(cfg.get("reasoning_max_tokens", 512))
     if effort not in ("low", "high", "xhigh", "off") or budget < 1:
         parser.error("Invalid reasoning settings")
     rows = []
-    eligible = []
+    translations = []
     for prompt in prompts:
-        reason = keep_reason(prompt)
         row = dict(prompt=prompt, expanded=prompt, adapter=str(adapter), truncated=False,
-                   candidate=None, candidate_truncated=False, keep_reason=reason,
+                   candidate=None, candidate_truncated=False, keep_reason=None, format_version=FORMAT_VERSION,
+                   draft_reasoning_effort="off",
                    reasoning_effort=effort, reasoning_max_tokens=budget,
                    draft_mode="base" if args.base_draft else "adapter")
         rows.append(row)
-        if reason is None:
-            eligible.append(row)
-    if eligible:
-        tok = AutoTokenizer.from_pretrained(base, local_files_only=True, trust_remote_code=True)
-        print(f"Refining {len(eligible)}/{len(rows)} prompts with {adapter}", file=sys.stderr)
-        model = load_model(base, adapter)
-        for offset in range(0, len(eligible), size):
-            chunk = eligible[offset:offset + size]
-            inputs = [row["prompt"] for row in chunk]
+        scene = mask_scene(prompt)
+        if scene is not None:
+            translations.append((row, scene))
+    tok = AutoTokenizer.from_pretrained(base, local_files_only=True, trust_remote_code=True)
+    print(f"Expanding {len(rows)} prompts with {adapter} · {FORMAT_VERSION}", file=sys.stderr)
+    model = load_model(base, adapter)
+    ambiguous = [i for i, (row, _) in enumerate(translations) if unquoted_text_cues(row["prompt"])]
+    for offset in range(0, len(ambiguous), size):
+        indices = ambiguous[offset:offset + size]
+        inputs = [translations[i][0]["prompt"] for i in indices]
+        with model.disable_adapter():
+            replies = list(generate(model, tok, inputs, max(256, max(len(tok.encode(p)) for p in inputs)),
+                                    extraction_prefix, effort, budget, "PE 识别无引号字样"))
+        for i, (reply, cut, _) in zip(indices, replies, strict=True):
+            if cut:
+                raise ValueError("Lettering extraction reached the generation limit")
+            row, (masked, spans) = translations[i]
+            translations[i] = (row, mask_unquoted(masked, spans, json.loads(reply)))
+    # Translate once before drafting. This also gives callers a literal-preserving
+    # English baseline for paired evaluation. Failed translations never enter sampling.
+    for offset in range(0, len(translations), size):
+        pending_translations = translations[offset:offset + size]
+        for attempt in range(2):
+            requests = [{"scene": scene[0]} for _, scene in pending_translations]
+            if attempt:
+                for request, (row, _) in zip(requests, pending_translations, strict=True):
+                    request["correction"] = row["translation_error"]
+            translation_limit = max(512, max(len(tok.encode(r["scene"])) for r in requests) * 2)
+            with model.disable_adapter():
+                answers = list(generate(model, tok, requests, translation_limit, translation_prefix,
+                                        effort, budget, "PE 英译 · 保留画面文字"))
+            retry = []
+            for (row, scene), (answer, cut, tokens) in zip(pending_translations, answers, strict=True):
+                try:
+                    if cut:
+                        raise ValueError("translation reached its output limit")
+                    translated = restore_scene(answer, scene[1])
+                except ValueError as error:
+                    row["translation_error"] = str(error)
+                    retry.append((row, scene))
+                    continue
+                row.pop("translation_error", None)
+                row.update(normalized_prompt=translated, expanded=translated, keep_reason=None,
+                           display_literals=scene[1], translation_reasoning_tokens=tokens)
+            pending_translations = retry
+            if not retry:
+                break
+        if pending_translations:
+            raise ValueError("PE could not preserve the lettering while translating the scene: "
+                             + pending_translations[0][0]["translation_error"])
+    with tqdm(total=len(rows), desc="PE 扩写", unit="条", file=sys.stderr,
+              dynamic_ncols=True, position=0, colour="green") as overall:
+        for offset in range(0, len(rows), size):
+            chunk = rows[offset:offset + size]
+            inputs = [row.get("normalized_prompt", row["prompt"]) for row in chunk]
             with model.disable_adapter() if args.base_draft else nullcontext():
-                drafts = list(generate(model, tok, inputs, limit, prefix, effort, budget))
-            # The fine-tuned adapter proposes detail. The same model's instruction
-            # weights edit it without the long-caption behavior learned during SFT.
-            for row, (draft, cut, thought_count) in zip(chunk, drafts, strict=True):
-                row.update(draft=draft, draft_truncated=cut, draft_reasoning_tokens=thought_count)
-            pending = chunk
+                drafts = list(generate(model, tok, inputs, limit, prefix, "off", budget, "PE 完整 caption"))
+            pending = []
+            for row, original, draft in zip(chunk, inputs, drafts, strict=True):
+                caption, cut, tokens = draft
+                row.update(draft=caption, draft_truncated=cut, draft_reasoning_tokens=tokens,
+                           expansion_source="original")
+                pending.append((row, original, caption, cut))
             for attempt in range(2):
-                requests = []
-                for row in pending:
-                    request = {"original": row["prompt"], "draft": row["draft"]}
-                    if attempt:
-                        request.update(rejected=row["candidate"], reason=row["keep_reason"],
-                                       revision="Describe the requested subjects at their original scale, in one continuous physical setting. "
-                                                "Avoid lighting, colors, directions, shadows, new objects or counts.")
-                        row["first_attempt"] = {key: row.get(key) for key in
-                                                ("candidate", "keep_reason", "semantic_check")}
-                        row.pop("semantic_check", None)
-                    requests.append(request)
-                with model.disable_adapter():
-                    edits = list(generate(model, tok, requests,
-                                          104, editor_prefix, effort, budget))
-                for row, (reply, edit_cut, thought_count) in zip(pending, edits, strict=True):
-                    try:
-                        decoded = json.loads(reply)
-                        candidate = decoded.get("detail", "") if isinstance(decoded, dict) else ""
-                        if not isinstance(candidate, str):
-                            candidate = ""
-                    except ValueError:
-                        candidate = ""
-                    incomplete = edit_cut
-                    expanded, reason = refine(row["prompt"], candidate, incomplete, policy["max_added_words"])
-                    row.update(expanded=expanded, editor_reply=reply, editor_reasoning_tokens=thought_count,
-                               candidate=candidate, candidate_truncated=incomplete, keep_reason=reason)
-                review = [row for row in pending if row["keep_reason"] is None]
+                review = []
+                for row, original, caption, cut in pending:
+                    reason = rejection_reason(original, caption, cut)
+                    if not attempt and reason is None and len(caption.split()) < min_words:
+                        reason = "draft shorter than training range"
+                    row.update(candidate=caption, candidate_truncated=cut, keep_reason=reason)
+                    if reason is None:
+                        review.append((row, original, caption))
                 if review:
+                    pairs = [(original, caption) for _, original, caption in review]
                     with model.disable_adapter():
-                        checks = generate(model, tok, [(r["prompt"], r["candidate"]) for r in review],
-                                          32, check_prefix, effort, budget)
-                        for row, (choice, cut, thought_count) in zip(review, checks, strict=True):
-                            row["review_reasoning_tokens"] = thought_count
-                            choice = choice.strip().rstrip(".") if not cut else ""
-                            row["semantic_check"] = choice
-                            if choice != "A":
-                                row.update(expanded=row["prompt"], keep_reason="semantic review rejected addition")
-                pending = [row for row in pending if row["keep_reason"] is not None]
-                if not pending:
+                        checks = list(generate(model, tok, pairs, 32, check_prefix, effort, budget, "PE 完整语义复核"))
+                    for (row, _, caption), (choice, cut, tokens) in zip(review, checks, strict=True):
+                        choice = choice.strip().rstrip(".") if not cut else ""
+                        row.update(semantic_check=choice, review_reasoning_tokens=tokens)
+                        if choice == "A":
+                            row.update(expanded=caption, expansion_source="base_repair" if attempt else row["draft_mode"])
+                        else:
+                            row["keep_reason"] = "semantic review rejected caption"
+                rejected = [(row, original) for row, original, _, _ in pending if row["keep_reason"]]
+                if attempt or not rejected:
                     break
-            for row in chunk:
-                if row["keep_reason"]:
-                    fallback = framing_fallback(row["prompt"])
-                    if fallback:
-                        expanded, reason = refine(row["prompt"], fallback, False, policy["max_added_words"])
-                        if reason is None:
-                            row.update(expanded=expanded, rejected_reason=row["keep_reason"],
-                                       keep_reason=None, expansion_source="framing_fallback")
-                elif row["candidate"]:
-                    row["expansion_source"] = "model"
+                requests = []
+                for row, original in rejected:
+                    row["draft_rejection"] = row["keep_reason"]
+                    requests.append({"brief_user_prompt": original,
+                                     "correction": row["keep_reason"]})
+                with model.disable_adapter():
+                    repairs = list(generate(model, tok, requests, limit, repair_prefix, effort, budget, "PE 完整 caption 修订"))
+                pending = [(row, original, caption, cut) for (row, original), (caption, cut, _) in
+                           zip(rejected, repairs, strict=True)]
+            overall.update(len(chunk))
     dest = os.fdopen(os.dup(3), "w", encoding="utf-8") if os.environ.get("PE_RESULT_FD") == "3" else sys.stdout
     for row in rows:
         print(json.dumps(row, ensure_ascii=False), file=dest, flush=True)

@@ -72,6 +72,10 @@ def buffer_state(stream):
         'pfs_remaining_batches': getattr(stream, '_pfs_remaining', None),
         'bos_remaining_batches': getattr(stream, '_bos_remaining', None),
         'bos_background_error': getattr(stream, '_bos_error', None),
+        'bos_download_error': getattr(prefetch, 'last_failure', None),
+        'bos_deferred_batches_total': getattr(stream, '_bos_deferred', 0),
+        'bos_producer_restarts_total': getattr(stream, '_bos_restarts', 0),
+        'bos_recovery_wait_s': max(0., getattr(stream, '_bos_retry_at', 0.) - time.monotonic()),
     }
 
 
@@ -224,10 +228,14 @@ def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samp
 
     plan = state['bos_plan_state']
     scheduler = state['bos_download_scheduler']
-    if state['bos_background_error'] or plan == 'failed':
+    if state.get('bos_recovery_wait_s', 0.) > 0:
+        status = paint(f"⚠️ PFS 保底 · BOS {state['bos_recovery_wait_s']:.0f}s 后重试", '1;33')
+    elif state['bos_background_error'] or plan == 'failed':
         status = paint('⚠️ BOS 后台故障 · PFS 保底', '1;33')
     elif plan in {'building', 'waiting'}:
         status = '🛠 生成采样计划' if plan == 'building' else '🛠 等待节点计划'
+    elif state.get('bos_download_error'):
+        status = paint('↻ BOS 补货重试 · PFS 保底', '33')
     elif state['bos_download_active']:
         status = '☁️ 节点补货中' if scheduler == 'node' else '☁️ BOS 补货中'
     elif state['bos_samples'] or state['bos_decoded_queue_batches'] or pending:
@@ -242,6 +250,12 @@ def format_data_panel(state, *, total, loss, lr, sigma_mean, samples_per_s, samp
     capacity = _format_value(state['bos_cache_capacity_mib'], ',.0f')
     retries = state['bos_retry_rounds_total']
     retry_label = paint(f'↻ {retries:,} 次重试', '33' if retries else '90')
+    deferred = state.get('global_bos_deferred_batches_total', 0)
+    if deferred:
+        retry_label += f' · 全局推迟 {deferred:,} 批'
+    degraded = state.get('global_bos_degraded_ranks', 0)
+    if degraded:
+        retry_label += f' · {degraded:,} rank 重试中'
     progress, metrics = _training_lines(state['step'], total, loss, lr, sigma_mean, samples_per_s, color)
     unknown_step = state['global_step_unknown_samples']
     unknown_run = state['global_run_unknown_samples']
@@ -383,6 +397,8 @@ class DataStepInfo:
             value = state[key]
             values[key] = value or 0
             values[f'{key}_unavailable'] = int(value is None)
+        values.update({key: state[key] for key in RECOVERY_METRICS[:-1]})
+        values['bos_degraded_ranks'] = int(bool(state['bos_download_error'] or state['bos_background_error']))
         return values
 
     def end(self, step, window_io, *, global_totals=None):
@@ -415,6 +431,8 @@ class DataStepInfo:
                 )
             for key in QUEUE_METRICS:
                 result[f'global_{key}'] = None if global_totals[f'{key}_unavailable'] else int(global_totals[key])
+            for key in RECOVERY_METRICS:
+                result[f'global_{key}'] = int(global_totals.get(key, 0))
         self.logger.info('DATA_IO step=%d rank=%d BOS=ENABLED %s', step, self.rank, json.dumps(result, sort_keys=True),
                          extra={'file_only': True})
         if elapsed >= 5.:

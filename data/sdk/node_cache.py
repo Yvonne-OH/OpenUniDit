@@ -3,7 +3,7 @@ import json,os,time,uuid,fcntl
 import re
 from pathlib import Path
 from .bos import BosReadError
-from .resilient import _root,_lease,_reader,_read_block,_slice,_event,block_key
+from .resilient import _root,_lease,_reader,_read_block,_read_cached_image,_slice,_event,block_key
 
 class NodeCache:
     def __init__(self,cfg):
@@ -100,7 +100,7 @@ class NodeCache:
         try:os.link(path,dest)
         except FileExistsError:
             if not os.path.samefile(path,dest):raise BosReadError('CachePublishFailed')
-    def read_and_pin(self,spec,deadline):
+    def read_and_pin(self,spec,deadline,*,fetch=None):
         key=block_key(spec);path=self.root/(key+'.block');owner=spec['runtime']['cache_dir']
         # This lock is node-shared, so duplicate rank requests perform one GET.
         with _lease(self.root,'block-'+key[:3],1,deadline):
@@ -112,15 +112,12 @@ class NodeCache:
                     hit=True
                 else:hit=False
             if hit:
-                blob=path.read_bytes()
-                try:payload=_slice(blob,spec)
+                try:payload=_read_cached_image(path,spec)
                 except BosReadError:
                     # Do not evict a block pinned by other readers.
                     raise BosReadError('ImageHashMismatch') from None
-                _event(self.root,'shared_hit',bytes=len(blob));return payload
-            with _lease(self.base,'download',self.cfg.get('concurrency_per_node',2),deadline):
-                reader=_reader(self.cfg)
-                blob=_read_block(reader,spec,self.cfg,deadline,on_retry=lambda **kw:_event(self.root,'retry',**kw))
+                _event(self.root,'shared_hit',bytes=len(payload));return payload
+            blob = self.fetch(spec, deadline) if fetch is None else fetch(spec, deadline)
             payload=_slice(blob,spec)
             # Stage the payload outside the ledger. In-flight staging is
             # bounded by the number of download workers and their block sizes.
@@ -143,3 +140,8 @@ class NodeCache:
             finally:
                 tmp.unlink(missing_ok=True)
             _event(self.root,'download',bytes=len(blob));return payload
+
+    def fetch(self, spec, deadline):
+        with _lease(self.base, 'download', self.cfg.get('concurrency_per_node', 2), deadline):
+            return _read_block(_reader(self.cfg), spec, self.cfg, deadline,
+                               on_retry=lambda **kw: _event(self.root, 'retry', **kw))

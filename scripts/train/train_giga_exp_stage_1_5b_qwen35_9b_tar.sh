@@ -67,14 +67,16 @@ if init:
     with torch.device("meta"):
         expected = build_diffusion_model(cfg).state_dict()
     with safe_open(str(init), framework="pt", device="cpu") as weights:
-        if set(weights.keys()) != set(expected):
+        missing = set(expected) - set(weights.keys())
+        allow_missing = {"e_ref"} if cfg["model"].get("reference_conditioning") else set()
+        if missing - allow_missing or set(weights.keys()) - set(expected):
             raise ValueError(f"Checkpoint tensor names differ from the target dense model: {init}")
         different = {k: weights.get_slice(k).get_shape() for k, p in expected.items()
-                     if weights.get_slice(k).get_shape() != list(p.shape)}
-        if different not in ({}, {"text_in.weight": [cfg["model"]["dim"], 2560]}):
+                     if k not in missing and weights.get_slice(k).get_shape() != list(p.shape)}
+        if (cfg["model"].get("reference_conditioning") and different) or different not in ({}, {"text_in.weight": [cfg["model"]["dim"], 2560]}):
             raise ValueError(f"Unexpected warm-start shape changes: {different}")
-        print(f"Warm start {init.name}: inherit {len(expected)-len(different)} tensors; "
-              f"reinitialize {list(different)}", file=sys.stderr)
+        print(f"Warm start {init.name}: inherit {len(expected)-len(different)-len(missing)} tensors; "
+              f"reinitialize {sorted(missing | set(different))}", file=sys.stderr)
 
 out = Path(cfg["output_dir"])
 assert out.is_absolute()

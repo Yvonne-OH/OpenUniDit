@@ -1,0 +1,590 @@
+# Stage 1 · Qwen3.5-9B 冻结文本编码器 + dense DiT
+stage: stage_1
+output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_t2i_ref2i_v1
+seed: 42
+
+distributed:
+  backend: deepspeed
+  config: configs/zero2.json
+  world_size: 32
+  timeout_seconds: 14400
+
+mhc:
+  enabled: false
+  n_streams: 4
+  sinkhorn_iters: 20
+  mhc_mapping_fp32: true
+  init_mode: transfer
+  routing_backend: fused
+
+monitoring:
+  # Extra diagnostics only; existing sigma EMA and training objective are unchanged.
+  sigma:
+    enabled: true
+    every_n_steps: 100
+    tensor_every_n_steps: 10
+  enabled: true
+  every_n_steps: 10
+  phase_timings: true
+  per_layer: [0, 17, 35]
+
+model:
+  reference_conditioning: true
+  max_conditioned_tokens: 8192  # target + all ordered references + padded text
+  # 选择性 AC: (8,3)+0.8 激活比 (8,2)+0.5 还低 ~24%; (8,4)+0.75 已实测 OOM
+  activation_checkpointing: true
+  activation_checkpointing_ratio: 0.65
+  adaln_type: basis
+  adaln_rank: 64
+  text_trans:
+    enabled: true
+    layers: 2
+    heads: 30
+  in_channels: 48
+  out_channels: 48
+  text_dim: 4096
+  final_image_only: true
+  dim: 3840
+  ffn_dim: 11520
+  heads: 30
+  layers: 36
+  rope_theta: 10000.0
+  rope_axes_dims: [16, 48, 48, 16]
+  patch_size: [1, 1, 1]
+
+components:
+  text_encoder:
+    type: qwen3_5
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    tokenizer_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    local_files_only: true
+    layer: -1
+    padding_side: right
+    enable_thinking: false
+    attn_implementation: sdpa
+    max_length: 640
+    frozen_inference_mode: true
+    reference_gdn_cuda_graph: true
+    gdn_graph_max_entries: 8
+    gdn_graph_max_chunks: 8
+    use_chat_template: true
+  wan_vae:
+    type: AutoencoderKLWan
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Wan2.2-TI2V-5B-Diffusers
+    subfolder: vae
+    local_files_only: true
+
+scheduler:
+  type: flow_matching
+  num_train_timesteps: 1000
+  shift: 3.0
+  timestep_sampling: uniform
+  validation_shift: 3.0
+
+dataset:
+  dataset_type: tar_parquet
+  image_training_enabled: true
+  edit_training_enabled: true
+  edit_database_path: /mnt/nfs/data/zhanqian.wu/unified_edit_images_tar
+  edit_sources:
+    - HQ-Edit
+    - GPT-UltraEdit
+    - GPT-HQEdit
+    - pico-banana-400k
+    - GPT-OmniEdit
+    - CrispEdit
+    - SEED-Data-Edit
+  task_sample_weights: {t2i: 0.70, ref2i: 0.30}
+  database_path: /home/jovyan/pfs/data/public/image_data
+  image_sources:
+    # - 4KLSDB  # 2026-12-01 removed from training
+    # - Aesthetic-4K  # 2026-12-01 removed from training
+    # - HumanCaption-10M # 2026-12-03 removed from training
+    # - LAION_Aesthetics_1024 # 2026-12-03 removed from training
+    # - Poster100K
+    # # - anime_captions # 2026-12-03 removed from training
+    # - bg_photo_concepts
+    # # - blip3o-long-caption-wds  # 2026-12-03 removed from training
+    # # - blip3o-long-caption # 2026-12-03 removed from training
+    # # - caption3o-xl-v4 # 2026-12-03 removed from training
+    # # - ffhq_captioned_1024 # 2026-12-03 removed from training
+    # - fine_t2i
+    # - pexels-advertisement-photography
+    # - pexels_aesth_2_1024
+    # - qwen-synth-characters-fused
+    # # - sa1b_en # 2026-12-03 removed from training
+    # - anyword_3m
+    # # - pixelprose_cc12m # 2026-12-03 removed from training
+    # # - pixelprose_commonpool # 2026-12-03 removed from training
+    # # - pixelprose_redcaps # 2026-12-03 removed from training
+    # # - monet_cc12m # 2026-12-03 removed from training
+    # # - monet_commoncatalog_cc_by # 2026-12-03 removed from training
+    # # - monet_coyo # 2026-12-03 removed from training
+    # - GenPoster100K
+    # - Text-Render-2M # 2026-12-03 removed from training
+    # - moss_synth_sa1b_10h # 2026-12-03 removed from training
+    # - FLUX-Reason-6M
+    # # - JourneyDB
+    # - moss_synth
+    # - moss_synth_eval100k
+    # - h3image_synth_webcap_10h
+    # # - moss_synth_300k_48h # 2026-12-03 removed from training
+    # # moss_synth_mn: 2026-11-27 新增, 133,635 张 (源 148k, Qwen3.5-9B 筛选保留 90.3%), 1024x1024, 40G, 已重新 caption
+    # - moss_synth_mn  # 2026-11-27
+    # BreakpointGrounding55M 美学分桶 (bpg55m, t2i 长描述):
+    # aes525_575 ×10 parts (2026-11-26 ~11-27), aes575 ×6 parts (2026-11-26 ~11-27)
+    # 剩余 aes475_525/aeslt4.75 在 NFS 转换中, rsync 到 PFS 后才可加
+    # - aes525_575_part000  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part001  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part002  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part003  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part004  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part005  # 2026-11-26 # 2026-12-03 removed from training
+    # - aes525_575_part006  # 2026-11-27 # 2026-12-03 removed from training
+    # - aes525_575_part007  # 2026-11-27 # 2026-12-03 removed from training
+    # - aes525_575_part008  # 2026-11-27 # 2026-12-03 removed from training
+    # - aes525_575_part009  # 2026-11-27 # 2026-12-03 removed from training
+    - aes575_part000  # 2026-11-26
+  #   - aes575_part001  # 2026-11-26
+  #   - aes575_part002  # 2026-11-26
+  #   - aes575_part003  # 2026-11-27
+  #   - aes575_part004  # 2026-11-27
+  #   - aes575_part005  # 2026-11-27
+  #   - QwenImage21-Qwen35-9B-1M-reverse  # 2026-11-29
+  #   - WallpaperCrawl  # 2026-12-01
+  # t2i_edit_database_path: /home/jovyan/pfs/data/public/image_data
+  t2i_edit_sources_t2i_mode: []
+
+  # 离线合成的多语言文本数据 (caption/caption_zh/caption_native)
+  synthetic_text_dataset:
+    database_path: /home/jovyan/pfs/data/public/image_data
+    caption_fields: [caption, caption_zh, caption_native]
+    deduplicate_captions: true
+    sources:
+      - synthetic_text_qwen35_9b_5m_20261127_curriculum_multilang_v3  # 2026-12-01
+
+  giga_dataset:
+    database_path: /home/jovyan/pfs/data/public/image_data/giga_pipeline
+    caption_mode: long_and_short
+    # 2026-12-01 新增: Taisu/part-00000, cap9b part-00001~00003,
+    # seedance_reference_images/part-00000, spider/part-00001, vendor_tuoshu/part-00001
+    sources:
+      # - Taisu/part-00000  # 2026-12-01
+      # # - cap9b_20261121_production_v1/part-00000  # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00001  # 2026-12-01 # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00002  # 2026-12-01 # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00003  # 2026-12-01 # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00004  # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00005  # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00006  # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00007  # 2026-12-03 removed from training
+      # # - cap9b_20261121_production_v1/part-00008  # 2026-12-03 removed from training
+      # - delta_frames/part-00000
+      # - seedance_reference_images/part-00000  # 2026-12-01
+      # - seedance_reference_images/part-00001
+      # - spider/part-00000
+      # - spider/part-00001  # 2026-12-01
+      - vendor_tuoshu/part-00000
+      - vendor_tuoshu/part-00001  # 2026-12-01
+      # 2026-12-01 后续候选，本轮不启用；启用前需完成长短 caption 统一预处理及完整性核验。
+      - vendor_tuoshu/part-00002  # 2026-12-04 已迁入 488/488，待长短 caption 预处理
+      - vendor_tuoshu/part-00003  # 2026-12-04 已迁入 404/488，待迁移补齐及长短 caption 预处理
+      # 迁移进度快照（用户提供，北京时间 2026-12-01 20:45:29 容量保护停止）：
+      # delta_frames 182/182；spider 824/824；seedance_reference_images 668/756；vendor_tuoshu 1229/5324。
+      # PFS 停止时已用 94.996 TiB；20:59 复查约 95.02 TiB，待释放空间后续传。
+      # 其余来源仍沿用上方已启用的 part，不重复添加；该快照不表示所有分片已完成训练预处理。
+
+  # 明确到 part；训练只读取各 part/parquet_train/ 中离线统一后的长短 caption。
+  # 增量迁移后先运行 tools/prepare_giga_dataset.py，再重启训练刷新索引。
+  # 2026-12-01: optional PFS + BOS mixed samples; disabled leaves the original path unchanged.
+  # Immutable manifests are prepared once; enable only in a new data run/cursor.
+  # Sources enter the existing bucket pool by sample count, not a fixed BOS percentage.
+  bos_dataset:
+    enabled: false
+    credentials_file: /home/jovyan/pfs/users/zhanqian.wu/.private_aihc/center_bos_public_20261201.json
+    connection:
+      endpoint: https://bj.bcebos.com
+      route: public
+      timeout: 8
+    caption_mode: long_and_short  # 2026-12-02: each image contributes long + short samples
+    sources:
+    - name: center_fixed4096_production_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · 生产直出 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/production/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_production_spider  # 2026-12-03 · spider · 生产直出 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/production/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_spider  # 2026-12-03 · spider · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_production_delta_frames  # 2026-12-03 · delta_frames · 生产直出 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/production/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_delta_frames  # 2026-12-03 · delta_frames · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_wukong  # 2026-12-03 · wukong · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_history_center_caption_v1_wukong  # 2026-12-03 · wukong · center_caption_v1 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/center_caption_v1/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_danqing  # 2026-12-03 · danqing · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/cap9b_window5_20261125/all_parts.yaml
+    - name: center_fixed4096_history_center_caption_v1_danqing  # 2026-12-03 · danqing · center_caption_v1 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/center_caption_v1/all_parts.yaml
+    - name: center_fixed4096_history_cap9b_window5_20261125_eight_lang_v2  # 2026-12-03 · eight_lang_v2 · window5 历史合包 · 长短 caption 各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/eight_lang_v2/cap9b_window5_20261125/all_parts.yaml
+    - name: center_text_synth_5090_20m_v1_seed731919  # 2026-12-03 · 八语合成文字 2,000 万张 · seed 731919 · 英文、中文、原语种各 1 条
+      enabled: true  # 2026-12-03 · 整个来源开关
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/text_synth_5090_20m_v1/production_seed731919_20m/all_parts.yaml
+      caption_mode: multilingual
+    - name: center_short_caption_5to15_images_v1
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/short_caption_5to15_images_v1/all_parts.yaml
+      caption_mode: long  # 每图仅读取 caption 中的一条短描述
+    block_samples: 128
+    block_bytes: 16777216
+    cache_dir: /tmp/giga-bos-mixed-cache
+    cache_bytes: 2147483648
+    concurrency_per_node: 8
+    max_attempts: 4
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 4
+    retry_budget_seconds: 40
+    sample_deadline_seconds: 45
+    # 2026-12-02: independent BOS downloads; original finite batch quotas/cursor.
+    # Enable together with bos_dataset.enabled; requires ready_data_pipeline=true.
+    async_prefetch:
+      enabled: true
+      # 2026-12-02: PFS+BOS planned upper bound; unavailable BOS never blocks PFS.
+      # PFS exhausted + no decoded BOS ready => save remaining quotas and finish early.
+      mode: pfs_backed
+      node_shared_cache: true  # 2026-12-03: node-scoped cache; BOS remains disabled
+      download_concurrency_per_node: 32  # Node-wide limit; 4 request slots per rank on 8 GPUs.
+      read_range: image  # Fetch the selected image bytes; both captions share the cache entry.
+      coalesce_ranges: true  # 2026-12-04: merge nearby pending ranges within the same TAR on each node.
+      lookahead_batches: 128
+      ready_queue_batches: 4
+      decoded_queue_batches: 24  # Per rank, decoded CPU batches ready for training (2026-12-04).
+      max_pfs_streak: 8
+      max_download_rounds: 3
+      retry_cooldown_seconds: 2
+      recovery_min_seconds: 30  # BOS 后台进程重建退避
+      recovery_max_seconds: 300
+
+  contract: "[B,C,T,H,W]"
+  num_frames: 1
+  preprocess_style: cover
+  resolution: 512
+  long_edge: 512
+  max_upscale_ratio: 1.05  # 放大不超过 5%
+  max_retries: 16
+  refresh_index_cache: false
+  # 新增 GPT-HQEdit/pico-banana-400k 后首次运行放开冻结以重建签名/索引,
+  # 日志出现"数据集索引加载 完成"后改回 true。
+  freeze_index_signature: false
+  tar_io_concurrency_per_node: 8
+  # Keep each rank on a shard-local run across multiple batches; preserve quotas.
+  # The activation boundary and order policy are saved in the data cursor.
+  tar_locality:
+    enabled: true
+    block_samples: 128
+  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_t2i_ref2i_v1/dataset_index_cache
+  buckets:
+    - 256_square
+    - 256x192
+    - 192x256
+    - 512_square
+    - 512x384
+    - 384x512
+  bucket_sampling_weights:
+    256_square: 0.015
+    256x192: 0.02
+    192x256: 0.015
+    512_square: 0.40
+    512x384: 0.30
+    384x512: 0.25
+  # 覆盖 training.batch_size_per_device; 256×8=8192 img tok, 512×3=12288 img tok (ratio 0.8)
+  # 实测: (8,2)+0.5 稳定 ~78.5GiB 峰值; (8,4)+0.75 OOM; (8,3)+0.8 激活比 (8,2)+0.5 低 ~24%
+  bucket_batch_sizes:
+    256_square: 4
+    256x192: 4
+    192x256: 4
+    512_square: 4
+    512x384: 4
+    384x512: 4
+
+validation:
+  enabled: true
+  every_n_steps: 200
+  per_rank: true
+  use_next_batch: true
+  num_inference_steps: 20
+  seed: 42
+  guidance_scale: 3.0
+  fixed:
+    enabled: true
+    every_n_steps: 2000
+    seed: 42
+    image_size: [512, 512]
+    # 固定编辑题，按 shard + row 读取，以 sample_id 和原始指令校验。
+    edit_cases:
+      - id: edit-hq-edit
+        source: HQ-Edit
+        shard: hqedit_0020-00001.parquet
+        row: 0
+        sample_id: "hqedit_0020_12438660695820599296"
+        prompt: "Replace the ornate chair with a black leather, cushioned swivel office chair with armrests and a five-point wheeled base."
+        seed: 8401
+      - id: edit-gpt-ultraedit
+        source: GPT-UltraEdit
+        shard: shard-00000.parquet
+        row: 0
+        sample_id: "gpultraedit_0000_00000000"
+        prompt: "Add fairy lights around the sofa"
+        seed: 8402
+      - id: edit-gpt-hqedit
+        source: GPT-HQEdit
+        shard: gpthqedit_0020-00001.parquet
+        row: 0
+        sample_id: "gpthqedit_0020_9369457549767606272"
+        prompt: "Apply a rust texture to the scissors, focusing on the edges and joints to give them an aged and antique appearance."
+        seed: 8403
+      - id: edit-pico-banana-400k
+        source: pico-banana-400k
+        shard: pico_0034-00001.parquet
+        row: 13
+        sample_id: "pico_0034_5407135402123329536"
+        prompt: "Transform the bright, sunlit green grass field into a rainy scene, depicting overcast diffused lighting, darker and richer green hues, glistening wet blades with subtle water droplets, and a soft, misty atmosphere."
+        seed: 8404
+      - id: edit-gpt-omniedit
+        source: GPT-OmniEdit
+        shard: gpomniedit_0020-00001.parquet
+        row: 0
+        sample_id: "gpomniedit_0020_10448351135499550720"
+        prompt: "Add pants to the man sitting on the bench."
+        seed: 8405
+      - id: edit-crispedit
+        source: CrispEdit
+        shard: crispedit_0031-00001.parquet
+        row: 0
+        sample_id: "crispedit_0031_10306206272260669440"
+        prompt: "Add a tie to the groom located in the upper right-middle of the image."
+        seed: 8406
+      - id: edit-seed-data-edit
+        source: SEED-Data-Edit
+        shard: seed_0368-00001.parquet
+        row: 0
+        sample_id: "seed_0368_16619118253834240"
+        prompt: "replace the roof with a skyscraper"
+        seed: 8407
+    prompts:
+      # 2026-12-03 · 原始基础题
+      # - id: portrait-01
+      #   category: people
+      #   prompt: 'A realistic portrait of a woman with curly brown hair wearing a red coat, soft window light, natural skin texture, neutral background.'
+      # - id: portrait-02
+      #   category: people
+      #   prompt: 'A full-body photograph of a man walking along a city sidewalk, holding a closed umbrella in his right hand, both hands visible, realistic anatomy.'
+      # - id: text-01
+      #   category: typography
+      #   prompt: 'A clean white poster with the exact words "HELLO WORLD" printed in large black uppercase letters, centered, no other text.'
+      # - id: text-02
+      #   category: typography
+      #   prompt: 'A blue shop sign displaying the exact text "GIGA 2026" in crisp white letters, straight-on view, no other text.'
+      # - id: count-01
+      #   category: counting
+      #   prompt: 'Exactly three red apples arranged in a row on a white table, all three fully visible, no other fruit, studio photograph.'
+      # - id: count-02
+      #   category: counting
+      #   prompt: 'Exactly two yellow ducks swimming on a calm blue pond, both ducks fully visible, no other animals.'
+      # - id: relation-01
+      #   category: spatial_relations
+      #   prompt: 'A red cube to the left of a blue sphere on a white table, both objects fully visible, plain gray background.'
+      # - id: relation-02
+      #   category: spatial_relations
+      #   prompt: 'A small green cup inside a large transparent glass bowl, with a yellow plate to the right of the bowl, all objects fully visible.'
+      # 2026-12-03 · 进阶验证题
+      - id: portrait-hard-01
+        category: people
+        prompt: >-
+          A waist-up editorial photograph of a woman with curly brown hair wearing a red coat, facing the
+          camera. She holds a white ceramic cup in her own right hand at chest height and a closed blue
+          notebook in her own left hand at waist height. Both hands are fully visible and clearly separated.
+          Soft window light comes from the left of the image, with natural skin texture.
+      - id: portrait-hard-02
+        category: people
+        prompt: >-
+          A full-body street photograph of two adults walking toward each other on a dry city sidewalk. On
+          the left side of the image, a man in a navy coat grips a closed black umbrella in his right hand.
+          On the right side, a woman in a mustard coat carries a brown paper bag in her left hand. Both
+          faces, all four hands, and both pairs of shoes are visible. Leave clear space between the two
+          people and their props.
+      - id: text-hard-01
+        category: typography
+        prompt: >-
+          A white typographic poster viewed straight on, with exactly three centered lines of text. The top
+          line reads "GIGA LAB" in large black capitals. The middle line reads "Open 09:30" in blue. The
+          bottom line reads "ROOM B-12" in red capitals. Preserve the capitalization, colon, and hyphen
+          exactly. No other text or logos.
+      - id: text-hard-02
+        category: typography
+        prompt: >-
+          A dark green rectangular storefront sign photographed straight on. It displays exactly two lines
+          in crisp cream lettering: "今日营业" on the top line and "OPEN 07:45" on the bottom. The four Chinese
+          characters are large and evenly spaced. Preserve the digits and colon. The sign fills the frame,
+          with no other writing or graphics.
+      - id: count-hard-01
+        category: counting
+        prompt: >-
+          An overhead studio photograph of exactly seven apples arranged in two straight rows on a white
+          tabletop. The top row contains three apples, colored red, green, and red from left to right. The
+          bottom row contains four apples, colored green, red, green, and green from left to right. Leave
+          visible space between every apple. All seven are fully in frame, with no other fruit.
+      - id: count-hard-02
+        category: counting
+        prompt: >-
+          Exactly five ducks on a calm blue pond, seen from slightly above. There is one adult white duck at
+          the far left and one adult white duck at the far right, with exactly three yellow ducklings
+          between them. The ducklings have staggered positions, and all five bodies are separate and fully
+          visible. Show gentle ripples and no other animals.
+      - id: relation-hard-01
+        category: spatial_relations
+        prompt: >-
+          A studio photograph of four geometric objects on a white table, seen from a slightly elevated
+          front view. A red cube is on the left and a blue sphere is on the right. A yellow cone stands
+          immediately behind the red cube, so the cube hides its base while the cone tip is visible above
+          it. A silver ring lies flat in front of the blue sphere, with a visible gap between the ring and
+          the sphere.
+      - id: relation-hard-02
+        category: spatial_relations
+        prompt: >-
+          A small green ceramic cup stands upright inside a large transparent glass bowl. The bowl sits in
+          the center of a flat yellow plate that is wider than the bowl. A purple spoon lies on the table to
+          the left of the plate, and two stacked white saucers sit to the right of the plate. From a
+          slightly elevated viewpoint, the cup is clearly visible through the bowl and every item is inside
+          the image frame.
+      - id: portrait-hard-03
+        category: people
+        prompt: >-
+          A realistic indoor photograph of an older violinist seated on a wooden chair, shown from head to
+          knees. Her own left hand is on the fingerboard of a single brown violin held under her chin. Her
+          own right hand draws a single bow across the strings. Both hands, the violin, and both ends of the
+          bow are visible. Plain charcoal backdrop, soft side light, natural skin texture.
+      - id: portrait-hard-04
+        category: people
+        prompt: >-
+          A full-body photograph of a runner in a teal jacket tying the yellow laces of her left running
+          shoe. Her left foot is flat on the pavement and her right knee rests on the ground. Each hand
+          holds a different end of the same yellow lace. Her right shoe has black laces that are already
+          tied. Show her face, both hands, and both shoes from a three-quarter side view.
+      - id: text-hard-03
+        category: typography
+        prompt: >-
+          A horizontal cream-colored ticket photographed straight on, with a thin vertical line dividing the
+          upper half into two columns. The upper left reads "ROW 07" and the upper right reads "SEAT 12".
+          Center "GATE C" below both columns. Use large, clean black lettering. Keep the leading zero in 07
+          and include no other words, numbers, or barcodes.
+      - id: text-hard-04
+        category: typography
+        prompt: >-
+          A white poster with exactly two vertical columns of large black printed Chinese characters, four
+          characters per column. The right column reads "书山有路" from top to bottom. The left column reads
+          "学海无涯" from top to bottom. Each character occupies its own line. Align the tops of the columns and
+          leave a generous gap between them. No other writing.
+      - id: count-hard-03
+        category: counting
+        prompt: >-
+          A studio photograph of exactly nine solid geometric pieces on a three-tier display. Arrange
+          exactly three yellow cones on the upper tier, four blue cylinders on the middle tier, and two red
+          cubes on the lower tier. Every piece rests on its own tier and is fully visible. The tiers are
+          deep enough to separate the rows, with no extra objects.
+      - id: count-hard-04
+        category: counting
+        prompt: >-
+          A directly overhead view of exactly eight marbles divided between two identical shallow white
+          bowls. The bowl on the left contains three red marbles and one blue marble. The bowl on the right
+          contains one red marble and three blue marbles. All eight marbles are separate and visible, and
+          the tabletop outside the bowls is empty.
+      - id: relation-hard-03
+        category: spatial_relations
+        prompt: >-
+          A directly overhead studio photograph of a white sheet bearing two separate black square outlines,
+          side by side. A purple key lies entirely inside the left square. A brass key crosses the top edge
+          of the right square, with its round head inside the square and its teeth outside above the edge. A
+          black coin sits in the gap between the two squares, outside both outlines.
+      - id: relation-hard-04
+        category: spatial_relations
+        prompt: >-
+          A tabletop photograph with two ceramic mugs, viewed from slightly above. The red mug is in the
+          front left and the green mug is farther back on the right. A loose blue ribbon passes through the
+          hole in the red mug handle, with its two ends visible on either side of the handle. The green mug
+          sits on a folded white cloth, while the red mug rests directly on the table. Both mug handles are
+          visible.
+
+
+training:
+  bos_resume_policy: strict
+  enabled: true
+  t2v_only: true
+  cfg_dropout: 0.1
+  batch_size_per_device: 4
+  cpu_cfg_dropout: true
+  prefetch_text_encoding: false
+  num_workers: 2
+  ready_data_pipeline: true
+  dataloader_prefetch_factor: 4
+  ready_min_batches: 2
+  ready_warmup_timeout_seconds: 180
+  max_epochs: 2
+  mixed_precision: bf16
+  optimizer: adamw
+  torch_compile: false
+  regional_compile: false  # opt-in: tensor regions only; benchmark before enabling
+  muon:
+    enabled: false
+    momentum: 0.95
+    learning_rate: 3x
+    adjust_lr_fn: match_rms_adamw
+    weight_decay: 0.0
+  adam:
+    enabled: true
+    betas: [0.9, 0.95]
+    epsilon: 1.0e-8
+    weight_decay: 0.005
+  learning_rate: 8.0e-5
+  min_learning_rate: 5.0e-5  # cosine 终点；warmup 仍从 0 升至峰值
+  weight_decay: 0.005
+  lr_scheduler: cosine
+  lr_warmup_steps: 500
+  gradient_accumulation_steps: 4
+  checkpointing_steps: 200
+  state_checkpoints_keep: 1
+  # 本次只加载 init_from 指定的权重，从头训练。
+  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/checkpoints/weights/step-00088000.safetensors
+  init_from_strict: true
+  resume_mode: auto
+  resume_optimizer: false
+  resume_lr_scheduler: false
+
+logging:
+  report_to: [console, swanlab]
+  log_every_n_steps: 5
+  save_samples: true
+  swanlab:
+    new_run_on_restart: false  # 复用 output_dir/swanlab/run.json 里的 run id (lucas-oh/giga-exp-image/940f441222bd4196955f)
+    enabled: true
+    project: giga-exp-image
+    name: giga_exp_image_stage_1_5b_qwen35_9b_t2i_ref2i_v1
+  wandb:
+    enabled: false
+    project: giga-exp-image
+    name: giga_exp_image_stage_1_5b_qwen35_9b_t2i_ref2i_v1

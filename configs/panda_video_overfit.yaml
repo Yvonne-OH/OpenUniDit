@@ -1,0 +1,141 @@
+# 8 fixed clips, 8 GPUs x microbatch 1 x accumulation 1 = 8 clips/update.
+stage: stage_1
+output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_video/panda8_33f_384x224_from_img56000
+seed: 42
+distributed:
+  backend: deepspeed
+  config: configs/zero2.json
+  world_size: 8
+  timeout_seconds: 1800
+mhc:
+  enabled: false
+  n_streams: 4
+  sinkhorn_iters: 20
+  mhc_mapping_fp32: true
+  init_mode: transfer
+  routing_backend: fused
+monitoring:
+  sigma:
+    enabled: true
+    every_n_steps: 100
+    tensor_every_n_steps: 10
+  enabled: true
+  every_n_steps: 10
+  phase_timings: true
+  per_layer:
+  - 0
+  - 17
+  - 35
+model:
+  activation_checkpointing: true
+  activation_checkpointing_ratio: 1.0
+  adaln_type: basis
+  adaln_rank: 64
+  text_trans:
+    enabled: true
+    layers: 2
+    heads: 30
+  in_channels: 48
+  out_channels: 48
+  text_dim: 4096
+  final_image_only: true
+  dim: 3840
+  ffn_dim: 11520
+  heads: 30
+  layers: 36
+  rope_theta: 10000.0
+  rope_axes_dims:
+  - 16
+  - 48
+  - 48
+  - 16
+  patch_size:
+  - 1
+  - 1
+  - 1
+components:
+  text_encoder:
+    type: qwen3_5
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    tokenizer_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    local_files_only: true
+    layer: -1
+    padding_side: right
+    enable_thinking: false
+    attn_implementation: sdpa
+    max_length: 640
+    frozen_inference_mode: true
+    reference_gdn_cuda_graph: true
+    gdn_graph_max_entries: 8
+    gdn_graph_max_chunks: 8
+    use_chat_template: true
+  wan_vae:
+    type: AutoencoderKLWan
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Wan2.2-TI2V-5B-Diffusers
+    subfolder: vae
+    local_files_only: true
+scheduler:
+  type: flow_matching
+  num_train_timesteps: 1000
+  shift: 3.0
+  timestep_sampling: uniform
+  validation_shift: 3.0
+dataset:
+  dataset_type: panda_video_overfit
+  database_path: /home/jovyan/pfs/users/zhanqian.wu/pfs_data/unified_audio_video/sft_panda_gt5_nosub
+  num_frames: 33
+  fps: 12
+  size_wh: [384, 224]
+  # Fixed visual prompts adapted from the source captions.
+  clips:
+    - sample_id: 0
+      prompt: A person in a blue denim shirt tips pieces of cooked meat from a white plate into a black frying pan over a portable gas stove outdoors.
+    - sample_id: 1
+      prompt: An animated blonde girl with purple bows in her pigtails faces the camera and speaks against a patterned green background.
+    - sample_id: 3
+      prompt: The camera slowly pulls back from a rusty metal chain on mossy rocks, revealing more of the sunlit forest floor.
+    - sample_id: 5
+      prompt: Two wrestlers stand on a blue mat inside a boxing ring. The masked wrestler in red shifts his hands while the spectators behind them move and clap.
+    - sample_id: 10
+      prompt: At a kitchen counter, a person in a teal checkered shirt uses a knife to slice a red pepper on a wooden cutting board.
+    - sample_id: 14
+      prompt: In a desert cartoon, one animal climbs a palm tree while another in white robes watches from the sand.
+    - sample_id: 15
+      prompt: A close-up of a glossy red car as its headlight switches on, with reflections of trees on the bodywork.
+    - sample_id: 16
+      prompt: The camera tilts down from the dome inside a grand stone cathedral toward the nave and wooden pews.
+training:
+  enabled: true
+  t2v_only: true
+  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/checkpoints/weights/step-00056000.safetensors
+  init_from_strict: true
+  resume_mode: auto
+  cfg_dropout: 0.0
+  batch_size_per_device: 1
+  gradient_accumulation_steps: 1
+  max_epochs: 2000
+  num_workers: 0
+  ready_data_pipeline: false
+  mixed_precision: bf16
+  optimizer: adamw
+  muon: {enabled: false}
+  adam: {enabled: true, betas: [0.9, 0.95], epsilon: 1.0e-8, weight_decay: 0.0}
+  weight_decay: 0.0
+  learning_rate: 2.0e-5
+  min_learning_rate: 1.0e-5
+  lr_warmup_steps: 10
+  lr_scheduler: cosine
+  checkpointing_steps: 200
+  state_checkpoints_keep: 1
+validation:
+  enabled: true
+  every_n_steps: 50
+  seed: 42
+  num_inference_steps: 20
+  guidance_scale: 1.0
+logging:
+  report_to: [console, swanlab]
+  log_every_n_steps: 1
+  swanlab: {enabled: true, project: giga-exp-video, name: panda8_33f_from_img56000}
+  wandb: {enabled: false, project: giga-exp-video, name: panda8_33f_from_img56000}

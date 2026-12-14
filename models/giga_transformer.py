@@ -61,14 +61,16 @@ class SpacetimeRoPE(nn.Module):
         self.inv_freq = self._make_inv_freq(self.inv_freq.device)
         return self
 
-    def forward(self, t, h, w, text_len, device, dtype):
-        tt, yy, xx = torch.meshgrid(
-            torch.arange(t, device=device), torch.arange(h, device=device),
-            torch.arange(w, device=device), indexing="ij")
-        image_positions = torch.cat((
-            torch.stack((tt.flatten(), yy.flatten(), xx.flatten()), -1),
-            torch.zeros((t * h * w, 1), device=device, dtype=torch.long),
-        ), -1)
+    def forward(self, t, h, w, text_len, device, dtype, reference_grids=()):
+        def grid_positions(shape, role):
+            tt, yy, xx = torch.meshgrid(*(torch.arange(n, device=device) for n in shape), indexing="ij")
+            return torch.stack((tt, yy, xx, torch.full_like(tt, role)), -1).reshape(-1, 4)
+
+        image_positions = grid_positions((t, h, w), 0)
+        if reference_grids:
+            image_positions = torch.cat([image_positions] + [
+                grid_positions(grid, -index) for index, grid in enumerate(reference_grids, 1)
+            ])
         text_positions = torch.cat((
             torch.zeros((text_len, 3), device=device, dtype=torch.long),
             (torch.arange(text_len, device=device) + 1)[:, None],
@@ -401,7 +403,8 @@ class GigaBlock(nn.Module):
         attended = self._attend(y, cos, sin, attention_mask, pack)
         if image_output_only:
             # All keys/values have contributed. The remaining dense operations are token-wise.
-            img = self._gated_residual(img, self.out(attended[:, :n_img]), ga_i)
+            keep = n_img if image_output_only is True else image_output_only
+            img = self._gated_residual(img[:, :keep], self.out(attended[:, :keep]), ga_i)
             y = self._norm_mod(img, self.norm2, scf_i, sf_i)
             return self._gated_residual(img, self._ff(y, None), gf_i)
         a = self.out(attended)
@@ -425,7 +428,7 @@ class GigaExpTransformer(nn.Module):
                  ffn_dim=4864, heads=14, layers=24, rope_theta=10000.0,
                  rope_axes_dims=(32, 32, 32, 32), patch_size=(1, 1, 1), mod_adaln=False,
                  text_trans=False, adaln_type=None, adaln_rank=64, moe=None,
-                 activation_checkpointing=False, activation_checkpointing_ratio=1.0, final_image_only=False):
+                 activation_checkpointing=False, activation_checkpointing_ratio=1.0, final_image_only=False, reference_conditioning=False, max_conditioned_tokens=None):
         super().__init__()
         # 激活检查点: 高分辨率桶 (720p/1024/1080p) 训练必需, 见 forward 内 use_ckpt 注释
         self.activation_checkpointing = bool(activation_checkpointing)
@@ -434,6 +437,8 @@ class GigaExpTransformer(nn.Module):
         self.activation_checkpointing_ratio = float(activation_checkpointing_ratio)
         if not 0.0 < self.activation_checkpointing_ratio <= 1.0:
             raise ValueError(f"activation_checkpointing_ratio 必须在 (0,1], got {activation_checkpointing_ratio}")
+        self.max_conditioned_tokens = max_conditioned_tokens
+        self.e_ref = nn.Parameter(torch.zeros(dim)) if reference_conditioning else None
         self.patch_size = tuple(patch_size)
         if len(self.patch_size) != 3 or self.patch_size[0] != 1 or any(p < 1 for p in self.patch_size):
             raise ValueError("patch_size 必须是时间维为 1 的三个正整数")
@@ -597,21 +602,48 @@ class GigaExpTransformer(nn.Module):
             nn.Linear(self.dim, teacher_dim, bias=False) for _ in range(num_layers)
         )
 
-    def forward(self, x, timestep, text, text_mask=None, feature_layers=None):
+    def _visual_tokens(self, x):
         if x.ndim != 5:
-            raise ValueError("x must be [B,C,T,H,W]")
-        b, _, t, h, w = x.shape
+            raise ValueError("visual latent must be [B,C,T,H,W]")
+        b, c, t, h, w = x.shape
         pt, ph, pw = self.patch_size
-        if t % pt or h % ph or w % pw:
-            raise ValueError(f"latent 大小 {(t, h, w)} 必须能被 patch_size {self.patch_size} 整除")
-        t, h, w = t // pt, h // ph, w // pw
-        image = x.reshape(b, self.in_channels, t, pt, h, ph, w, pw)
-        image = self.patch_in(image.permute(0, 2, 4, 6, 3, 5, 7, 1).reshape(b, t * h * w, -1))
+        if c != self.in_channels or t % pt or h % ph or w % pw:
+            raise ValueError(f"Invalid latent shape {x.shape} for patch size {self.patch_size}")
+        grid = (t // pt, h // ph, w // pw)
+        t, h, w = grid
+        patches = x.reshape(b, c, t, pt, h, ph, w, pw)
+        return self.patch_in(patches.permute(0, 2, 4, 6, 3, 5, 7, 1).reshape(b, t*h*w, -1)), grid
+
+    def forward(self, x, timestep, text, text_mask=None, feature_layers=None, reference_latents=()):
+        b = x.shape[0]
+        pt, ph, pw = self.patch_size
+        image, (t, h, w) = self._visual_tokens(x)
+        target_tokens = image.shape[1]
+        reference_grids = []
+        if reference_latents:
+            if self.e_ref is None:
+                raise ValueError("Enable model.reference_conditioning to use references")
+            visuals = [image]
+            for latent in reference_latents:
+                if latent.shape[0] != b:
+                    raise ValueError("Reference and target batch sizes differ")
+                if latent.shape[-2] > x.shape[-2] or latent.shape[-1] > x.shape[-1]:
+                    raise ValueError(f"Reference spatial size {tuple(latent.shape[-2:])} exceeds "
+                                     f"target {tuple(x.shape[-2:])} (height, width)")
+                ref, grid = self._visual_tokens(latent)
+                visuals.append(ref + self.e_ref.to(ref.dtype))
+                reference_grids.append(grid)
+            image = torch.cat(visuals, dim=1)
+        elif self.e_ref is not None and self.training:
+            # Keep ZeRO gradient hooks active on text-only microbatches.
+            image = image + self.e_ref[:0].sum().to(image.dtype)
         text = self.text_in(text)
         n_img = image.shape[1]
         n_total = n_img + text.shape[1]
+        if reference_grids and self.max_conditioned_tokens and n_total > self.max_conditioned_tokens:
+            raise ValueError(f"Reference sequence needs {n_total} tokens; model.max_conditioned_tokens={self.max_conditioned_tokens}")
         # rope 提前计算: text refiner 需要 text 位置切片 (与主块同一套 4 轴频率)
-        cos, sin = self.rope(t, h, w, text.shape[1], image.device, image.dtype)
+        cos, sin = self.rope(t, h, w, text.shape[1], image.device, image.dtype, reference_grids)
         if self.text_trans is not None:
             # Text Refiner (MOSS _TextBlock 对齐版): qk norm + text 位置 RoPE + SwiGLU
             text = self.text_refiner(text, text_mask, cos[n_img:], sin[n_img:])
@@ -664,7 +696,7 @@ class GigaExpTransformer(nn.Module):
         for block_idx, block in enumerate(self.blocks):
             options = {}
             if self.final_image_only and features is None and block_idx == len(self.blocks) - 1:
-                options["image_output_only"] = True
+                options["image_output_only"] = target_tokens
             if use_ckpt and block_idx in self._ac_block_ids:
                 x = _ckpt(block, x, cond, cos, sin, attention_mask, pack, n_img,
                           denoising_step=self._moe_denoising_step, use_reentrant=False, **options)

@@ -12,7 +12,9 @@ import time
 
 import torch
 
-from data.sdk.async_cache import BlockPrefetcher, PrefetchFailure, ReadyDispatcher, new_cache, remove_cache
+from data.sdk.async_cache import (
+    BlockPrefetcher, DeferredBosBatch, PrefetchFailure, ReadyDispatcher, new_cache, remove_cache,
+)
 from optimizations.ready_data_stream import (
     ReadyDataStream, ConsumptionCursor, _TaggedSampler, _TaggedDataset,
     TaggedDataError,
@@ -56,6 +58,9 @@ class _BatchQueueDataset(torch.utils.data.IterableDataset):
                 continue
             if request is None:
                 return
+            if isinstance(request, DeferredBosBatch):
+                yield request.tag, None, {'category': 'bos_deferred', 'message': request.reason}
+                continue
             raw = self.collate([self.data[item] for item in request])
             tag, batch, error = raw
             if error is not None:
@@ -81,6 +86,8 @@ class _ReleasedIterator:
     """Poll fatal status while preserving DataLoader's raw-worker close API."""
     def __init__(self, owner, raw):
         self.owner, self.raw = owner, raw
+        self.completed = 0
+        self.decode_wait_started = None
 
     def __getattr__(self, name):
         return getattr(self.raw,name)
@@ -97,16 +104,31 @@ class _ReleasedIterator:
                 if 'DataLoader timed out' not in str(exc):
                     raise
                 if getattr(self.owner, '_background_poll', False):
+                    stats = self.owner._dispatcher.stats
+                    submitted = sum(stats.get(key, 0) for key in ('bos_batches', 'pfs_batches', 'deferred_batches'))
+                    if submitted <= self.completed:
+                        self.decode_wait_started = None
+                    elif self.decode_wait_started is None:
+                        self.decode_wait_started = time.monotonic()
+                    elif (time.monotonic()-self.decode_wait_started >
+                          self.owner.training_cfg.get('dataloader_timeout_seconds', 180)):
+                        raise PrefetchFailure('BOS decoder stalled after a ready batch was dispatched') from None
                     raise BosNotReady('Optional BOS not ready') from None
                 if time.monotonic()-start > self.owner.training_cfg.get('dataloader_timeout_seconds',180):
                     # Fail closed instead of losing an unknown request.
                     raise PrefetchFailure('BOS/PFS ready queue deadline; resume from checkpoint') from None
                 continue
             self.owner._check_dispatcher()
+            self.completed += 1
+            self.decode_wait_started = None
             tag,batch,error = result
+            if error is not None and error.get('category') == 'bos_deferred':
+                return tag, None, error
             self.owner._dispatcher.release(tag)
             if error is not None:
-                # Parent ReadyDataStream would otherwise consume error tags.
+                if self.owner._background_poll:
+                    return tag, None, {'category': 'bos_deferred', 'message': 'cache-only decode failed'}
+                # The fixed-quota stream must fail before advancing this tag.
                 raise TaggedDataError(tag,dict(error,category='executor_bug'))
             return tag,batch,error
 
@@ -121,7 +143,11 @@ class BosReadyDataStream(ReadyDataStream):
         self._original_runtime = dict(data.bos_config)
         self._dispatcher = None
         self._cache = None
-        super().__init__(data,sampler,training_cfg,logger,**kwargs)
+        try:
+            super().__init__(data,sampler,training_cfg,logger,**kwargs)
+        except Exception:
+            self.close()
+            raise
 
     def _start(self):
         self._advance_epoch()
@@ -161,11 +187,20 @@ class BosReadyDataStream(ReadyDataStream):
             timeout=1.,multiprocessing_context=ctx,
             worker_init_fn=_deprioritize_bos_decode if node_service else None)
         raw = iter(self.loader)
+        self.iterator = raw
+        if self._background_poll and raw._worker_pids_set:
+            # PyTorch's process-wide SIGCHLD handler must not raise optional
+            # worker failures on the training thread. Its iterator still
+            # detects dead workers when polled by the BOS producer.
+            from torch.utils.data._utils import signal_handling
+            signal_handling._remove_worker_pids(id(raw))
+            raw._worker_pids_set = False
         snapshot = ConsumptionCursor(self.cursor.epoch,len(self.sampler),self.cursor.frontier,
                                      [pair[:] for pair in self.cursor.ranges])
         requests = _TaggedSampler(self.sampler,snapshot)
-        prefetcher = BlockPrefetcher(runtime,dict(self.options,mode=self.options.get('mode','pfs_backed')))
-        dispatch_options = dict(self.options)
+        dispatch_options = dict(self.options, mode=self.options.get('mode', 'pfs_backed'),
+                                defer_bad_blocks=self._background_poll)
+        prefetcher = BlockPrefetcher(runtime, dispatch_options)
         if node_service:
             dispatch_options['lookahead_batches'] = min(dispatch_options.get('lookahead_batches', 8), 8)
         self._epoch_plan = None
@@ -235,11 +270,13 @@ class BosReadyDataStream(ReadyDataStream):
             dispatcher.close()
             self.logger.info('BOS async dispatch statistics: %s; cache: %s',dict(dispatcher.stats),dict(dispatcher.prefetcher.stats))
         # Super needs the real iterator when assigning private shutdown fields.
-        if isinstance(self.iterator,_ReleasedIterator):
+        if isinstance(getattr(self, 'iterator', None),_ReleasedIterator):
             self.iterator = self.iterator.raw
-        super().close()
+        if hasattr(self, 'iterator'):
+            super().close()
         if hasattr(self,'_jobs'):
             self._jobs.cancel_join_thread(); self._jobs.close()
+            del self._jobs
         if self._cache is not None:
             remove_cache(self._cache,self._cache_lock)
             self._cache = None
