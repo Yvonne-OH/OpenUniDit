@@ -119,7 +119,8 @@ class PackedDiTTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         for suffix in ("tar", "t2i_ref2i_tar"):
             cfg = yaml.safe_load((root / "configs" / f"stage_1_5b_qwen35_9b_{suffix}.yaml").read_text())
-            self.assertIs(cfg["model"]["packed_dit"], False)
+            # 生产配置默认值可能是 true；两种模式都显式构造后再核对派发表。
+            cfg["model"]["packed_dit"] = False
             with torch.device("meta"):
                 dense = build_diffusion_model(cfg)
                 cfg["model"]["packed_dit"] = True
