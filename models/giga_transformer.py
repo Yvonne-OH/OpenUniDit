@@ -6,6 +6,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from .moe import MoEFFN
+from .packed_dit import PackedLayout
 
 try:  # FA3 (FlashAttention 3), copied under model_exp/thirdparty
     from flash_attn_interface import flash_attn_func as _fa3_func
@@ -200,6 +201,15 @@ def _situ(hidden, gate):
     return (4.0 * torch.tanh(gate / 4.0) * torch.sigmoid(gate)) * (25.0 * torch.tanh(hidden / 25.0))
 
 
+def _packed_attention(block, y, cos, sin, sequence):
+    q, k, v = block.qkv(y).unflatten(-1, (3, block.heads, -1)).unbind(1)
+    q = block.q_norm(q).float()
+    k = block.k_norm(k).float()
+    q = (q * cos + rotate_half(q) * sin).to(v.dtype)
+    k = (k * cos + rotate_half(k) * sin).to(v.dtype)
+    return sequence.attention(q, k, v, _fa3_varlen if _FA3 else None).flatten(1)
+
+
 class TextRefinerBlock(nn.Module):
     """文本侧残差自注意力+FFN block (逐项对齐 MOSS-Image _TextBlock)。
 
@@ -227,7 +237,12 @@ class TextRefinerBlock(nn.Module):
         nn.init.zeros_(self.proj.weight)
         nn.init.zeros_(self.ffn_down.weight)
 
-    def forward(self, x, cos, sin, attn_mask=None):
+    def forward(self, x, cos, sin, attn_mask=None, sequence=None):
+        if sequence is not None:
+            a = _packed_attention(self, self.norm1(x), cos, sin, sequence)
+            x = x + self.proj(a)
+            y = self.norm2(x)
+            return x + self.ffn_down(_situ(self.ffn_up(y), self.ffn_gate(y)))
         # x: [B, L, D]; cos/sin: [L, head_dim] fp32 (主 rope 的 text 段); attn_mask: [B,1,1,L] True=有效
         b, n, _ = x.shape
         q, k, v = self.qkv(self.norm1(x)).chunk(3, -1)
@@ -253,11 +268,11 @@ class TextRefiner(nn.Module):
         super().__init__()
         self.blocks = nn.ModuleList(TextRefinerBlock(dim, ffn_dim, num_heads) for _ in range(num_layers))
 
-    def forward(self, text_hidden, text_mask, cos, sin):
+    def forward(self, text_hidden, text_mask, cos, sin, sequence=None):
         # text_mask: bool [B, L] True=有效 → SDPA attn_mask [B,1,1,L]
         attn_mask = None if text_mask is None else text_mask.bool()[:, None, None, :]
         for blk in self.blocks:
-            text_hidden = blk(text_hidden, cos, sin, attn_mask)
+            text_hidden = blk(text_hidden, cos, sin, attn_mask, sequence)
         return text_hidden
 
 
@@ -357,6 +372,8 @@ class GigaBlock(nn.Module):
         return a
 
     def forward(self, x, cond, cos, sin, attention_mask=None, pack=None, n_img=None, denoising_step=None, image_output_only=False):
+        if isinstance(pack, PackedLayout):
+            return self._forward_packed(x, cond, cos, sin, pack, image_output_only)
         if self.mod_adaln:
             if n_img is None or not 0 < n_img < x.shape[1]:
                 raise ValueError(f"mod_adaln 需要 0 < n_img < seq_len, got n_img={n_img}, seq_len={x.shape[1]}")
@@ -388,6 +405,25 @@ class GigaBlock(nn.Module):
         tags = torch.cat((torch.zeros(n_img, dtype=torch.long, device=gate.device),
                           torch.ones(n_total - n_img, dtype=torch.long, device=gate.device)))
         return tags.repeat(gate.shape[0])
+
+    def _forward_packed(self, x, cond, cos, sin, layout, image_output_only):
+        image_params = self.mod_img(cond).chunk(6, -1)
+        text_params = self.mod_txt(cond, attention_input_only=bool(image_output_only))
+        text_params = text_params.chunk(2 if image_output_only else 6, -1)
+        params = [layout.coefficients(i, t) for i, t in zip(image_params, text_params)]
+        y = layout.modulate(self.norm1(x), params[1], params[0])
+        attended = _packed_attention(self, y, cos, sin, layout.sequence)
+        if image_output_only:
+            # No reference/text query needs a residual or FFN after the last attention.
+            batch = cond.shape[0]
+            x = x.index_select(0, layout.target_rows).view(batch, image_output_only, -1)
+            a = attended.index_select(0, layout.target_rows).view_as(x)
+            x = self._gated_residual(x, self.out(a), image_params[2])
+            y = self._norm_mod(x, self.norm2, image_params[4], image_params[3])
+            return self._gated_residual(x, self._ff(y, None), image_params[5])
+        x = layout.residual(x, self.out(attended), params[2])
+        y = layout.modulate(self.norm2(x), params[4], params[3])
+        return layout.residual(x, self._ff(y, None), params[5])
 
     def _forward_dual(self, x, cond, cos, sin, attention_mask, pack, n_img, denoising_step=None, image_output_only=False):
         """dual-branch AdaLN: image 前缀用 mod_img, text 后缀用 mod_txt, 两分支梯度独立。"""
@@ -428,7 +464,8 @@ class GigaExpTransformer(nn.Module):
                  ffn_dim=4864, heads=14, layers=24, rope_theta=10000.0,
                  rope_axes_dims=(32, 32, 32, 32), patch_size=(1, 1, 1), mod_adaln=False,
                  text_trans=False, adaln_type=None, adaln_rank=64, moe=None,
-                 activation_checkpointing=False, activation_checkpointing_ratio=1.0, final_image_only=False, reference_conditioning=False, max_conditioned_tokens=None):
+                 activation_checkpointing=False, activation_checkpointing_ratio=1.0, final_image_only=False, reference_conditioning=False, max_conditioned_tokens=None,
+                 packed_dit=False):
         super().__init__()
         # 激活检查点: 高分辨率桶 (720p/1024/1080p) 训练必需, 见 forward 内 use_ckpt 注释
         self.activation_checkpointing = bool(activation_checkpointing)
@@ -458,6 +495,11 @@ class GigaExpTransformer(nn.Module):
         self.adaln_type = adaln_type
         self.adaln_rank = int(adaln_rank) if adaln_type == "basis" else None
         self.mod_adaln = adaln_type in ("dual", "basis")
+        if not isinstance(packed_dit, bool):
+            raise TypeError("model.packed_dit must be a boolean")
+        self.packed_dit = packed_dit
+        if packed_dit and (not self.mod_adaln or moe):
+            raise ValueError("packed_dit requires a dense dual/basis model")
         self.final_image_only = final_image_only
         if final_image_only and (not self.mod_adaln or moe):
             raise ValueError("final_image_only requires a dense dual/basis model")
@@ -637,19 +679,35 @@ class GigaExpTransformer(nn.Module):
         elif self.e_ref is not None and self.training:
             # Keep ZeRO gradient hooks active on text-only microbatches.
             image = image + self.e_ref[:0].sum().to(image.dtype)
-        text = self.text_in(text)
         n_img = image.shape[1]
         n_total = n_img + text.shape[1]
         if reference_grids and self.max_conditioned_tokens and n_total > self.max_conditioned_tokens:
             raise ValueError(f"Reference sequence needs {n_total} tokens; model.max_conditioned_tokens={self.max_conditioned_tokens}")
         # rope 提前计算: text refiner 需要 text 位置切片 (与主块同一套 4 轴频率)
         cos, sin = self.rope(t, h, w, text.shape[1], image.device, image.dtype, reference_grids)
-        if self.text_trans is not None:
-            # Text Refiner (MOSS _TextBlock 对齐版): qk norm + text 位置 RoPE + SwiGLU
-            text = self.text_refiner(text, text_mask, cos[n_img:], sin[n_img:])
-        attention_mask = None
         pack = None
-        if text_mask is not None:
+        attention_mask = None
+        # KD exposes the full rectangular feature tensor, including padded query rows.
+        # Keep its existing dense contract even when training uses packed execution.
+        if self.packed_dit and feature_layers is None:
+            mask = text_mask.bool() if text_mask is not None else torch.ones(
+                text.shape[:2], device=text.device, dtype=torch.bool)
+            if mask.shape != text.shape[:2]:
+                raise ValueError("text_mask must match the text batch and sequence dimensions")
+            bound = MAX_SEQLEN_IMAGE if t == 1 else MAX_SEQLEN_VIDEO
+            pack = PackedLayout(mask, n_img, target_tokens, bound)
+            text = self.text_in(text[pack.text_rows])
+            if self.text_trans is not None:
+                positions = pack.text_rows[1] + n_img
+                text = self.text_refiner(text, None, cos[positions, None], sin[positions, None], pack.text)
+            x = pack.join(image, text)
+            cos, sin = cos[pack.positions, None], sin[pack.positions, None]
+        else:
+            text = self.text_in(text)
+            if self.text_trans is not None:
+                text = self.text_refiner(text, text_mask, cos[n_img:], sin[n_img:])
+            x = torch.cat((image, text), 1)
+        if pack is None and text_mask is not None:
             valid_text = text_mask.bool()
             attention_mask = torch.cat((torch.ones((b, n_img), device=x.device, dtype=torch.bool),
                                         valid_text), dim=1)[:, None, None, :]
@@ -660,7 +718,7 @@ class GigaExpTransformer(nn.Module):
                 cu_seqlens = torch.zeros(b + 1, device=x.device, dtype=torch.int32)
                 cu_seqlens[1:] = lens.cumsum(0).to(torch.int32)
                 cols = torch.arange(n_total, device=x.device)
-                valid2d = cols[None, :] < lens[:, None]  # [b, n_total] 有效前缀掩码
+                valid2d = attention_mask[:, 0, 0]  # preserve left padding and internal mask gaps too
                 pack_idx = (torch.arange(b, device=x.device)[:, None] * n_total + cols[None, :])[valid2d]
                 pos_idx = cols[None, :].expand(b, -1)[valid2d]  # cos/sin 按 [n_total] 位置索引
                 # max_seqlen 用常量上界(图像/视频分档), FA3 kernel 每档只编译一次;
@@ -670,7 +728,6 @@ class GigaExpTransformer(nn.Module):
                     raise ValueError(f"n_total={n_total} 超过上界 {bound}, 请调大对应 MAX_SEQLEN_* 常量")
                 max_seqlen = bound
                 pack = (pack_idx, pos_idx, cu_seqlens, max_seqlen)
-        x = torch.cat((image, text), 1)
         ts = timestep.float().reshape(-1).expand(b)
         half = 128
         freq = 10000 ** (-torch.arange(half, device=x.device, dtype=torch.float32) / half)
@@ -706,7 +763,9 @@ class GigaExpTransformer(nn.Module):
                 self.moe_aux_losses.append(block.last_moe_aux)
             if features is not None and block_idx in feature_layers:
                 features.append(x)  # [B, n_img+n_text, D] 全序列, KD 侧再切 image 前缀
-        image = self.norm(x[:, :t * h * w])
+        if isinstance(pack, PackedLayout) and not self.final_image_only:
+            x = x.index_select(0, pack.target_rows).view(b, target_tokens, -1)
+        image = self.norm(x[:, :target_tokens])
         # final adaLN shift+scale 调制 (MOSS-Image 顺序): x·(1+scale)+shift
         shift, scale = self.head_mod(cond).to(image.dtype).chunk(2, -1)
         image = image * (1 + scale).unsqueeze(1) + shift.unsqueeze(1)
