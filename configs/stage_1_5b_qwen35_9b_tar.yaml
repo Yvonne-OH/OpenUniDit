@@ -1,6 +1,6 @@
 # Stage 1 · Qwen3.5-9B 冻结文本编码器 + dense DiT
 stage: stage_1
-output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203
+output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_packed_20261214
 seed: 42
 
 distributed:
@@ -292,7 +292,7 @@ dataset:
   tar_locality:
     enabled: true
     block_samples: 128
-  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/dataset_index_cache
+  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_packed_20261214/dataset_index_cache
   buckets:
     - 256_square
     - 256x192
@@ -527,8 +527,8 @@ logging:
     enabled: true
     api_key: Dit2ngq8iuiGfUkI88e5b  # 安全环境，必须保留 【⚠️ DO NOT REMOVE】
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_packed_20261214
   wandb:
     enabled: false
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_packed_20261214
