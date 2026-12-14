@@ -143,7 +143,13 @@ dataset:
     - aes575_part004  # 2026-11-27
     - aes575_part005  # 2026-11-27
     - QwenImage21-Qwen35-9B-1M-reverse  # 2026-11-29
-    - WallpaperCrawl  # 2026-12-01
+    - WallpaperCrawl  # 2026-12-01 · 8,514 张 (10 shards)
+    - WallpaperCrawl2  # 2026-12-14 · 118,493 张 (223 shards)
+    - WallpaperCrawl3  # 2026-12-14 · 56,423 张 (310 shards)
+    - WallpaperCrawl4  # 2026-12-14 · 53,468 张 (384 shards)
+    - WallpaperCrawl5  # 2026-12-14 · 20,989 张 (222 shards)
+    - WallpaperCrawl6  # 2026-12-14 · 40,028 张 (351 shards)
+    - rednote_curated  # 2026-12-14 · 小红书原图精选 298 张 (已转 tar/parquet, 长 caption)
   t2i_edit_database_path: /home/jovyan/pfs/data/public/image_data
   t2i_edit_sources_t2i_mode:
     # - HQ-Edit  # 2026-12-01 removed from training
@@ -249,6 +255,46 @@ dataset:
       enabled: true
       batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/short_caption_5to15_images_v1/all_parts.yaml
       caption_mode: long  # 每图仅读取 caption 中的一条短描述
+    - name: bos_20261214_production_Taisu  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_Taisu/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_20261214_production_spider  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_spider/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_20261214_production_vendor_tuoshu_mixed  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_vendor_tuoshu_mixed/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_20261214_production_websight_v02  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_websight_v02/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_20261214_repair_cap9b_images_aesthetic_20261123_v1  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_repair_cap9b_images_aesthetic_20261123_v1/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_20261214_eight_lang_v2_graded_lexicon_1040k_20261126_r1  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_eight_lang_v2_graded_lexicon_1040k_20261126_r1/all_parts.yaml
+      caption_mode: long
+    - name: bos_20261214_eight_lang_v2_graded_lexicon_10m_20261127_r1  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_eight_lang_v2_graded_lexicon_10m_20261127_r1/all_parts.yaml
+      caption_mode: long
+    - name: bos_20261214_eight_lang_v2_graded_text_cpu_20261126_r1  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_eight_lang_v2_graded_text_cpu_20261126_r1/all_parts.yaml
+      caption_mode: long
+    - name: bos_20261214_zh_solid  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_zh_solid/all_parts.yaml
+      caption_mode: multilingual
+    - name: bos_20261214_production_vendor_tuoshu_ins  # 2026-12-14 新加入
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_vendor_tuoshu_ins/all_parts.yaml
+      caption_mode: long_and_short
     block_samples: 128
     block_bytes: 16777216
     cache_dir: /tmp/giga-bos-mixed-cache
