@@ -5,6 +5,7 @@ blocks; a block is removed only after all dispatched decodes referencing it
 have returned. A checkpoint replay may download it again, never skip it.
 """
 from collections import Counter
+from dataclasses import dataclass
 import subprocess
 import sys
 import json
@@ -15,9 +16,10 @@ import tempfile
 import threading
 from pathlib import Path
 import queue
+import random
 import time
 
-from .resilient import block_key, cache_range_spec, read_sample
+from .resilient import _event, adjacent_ranges, block_key, cache_range_spec, discard_reader, read_sample
 from .bos import BosReadError
 
 
@@ -25,19 +27,93 @@ class PrefetchFailure(RuntimeError):
     category = 'executor_bug'
 
 
+@dataclass(frozen=True)
+class DeferredBosBatch:
+    tag: tuple
+    reason: str
+
+
+def endpoint_failure(code, status):
+    return (status in {401, 403, 408, 425, 429}
+            or (isinstance(status, int) and 500 <= status < 600)
+            or code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'ConnectionError',
+                        'TimeoutError', 'AccessDenied', 'FileNotFoundError'})
+
+
+def _download_one(spec, deadline, *, cache=None, fetch=None):
+    cfg = spec['runtime']
+    try:
+        if cache is None:
+            read_sample(spec, deadline)
+        else:
+            cache.read_and_pin(spec, deadline, fetch=fetch)
+        if not (Path(cfg['cache_dir']) / (block_key(spec) + '.block')).is_file():
+            raise BosReadError('CachePublishFailed')
+        return True, None, None
+    except Exception as exc:
+        # Never forward raw SDK exception strings/signatures.
+        code = getattr(exc, 'code', type(exc).__name__)
+        status = getattr(exc, 'status_code', None)
+        if status in {401, 403}:
+            discard_reader(cfg)
+        return False, code, status
+
+
+def _range_fetch(cache, group):
+    start = group[0]['block_offset']
+    end = max(spec['block_offset'] + spec['block_size'] for spec in group)
+    merged = dict(group[0], block_offset=start, block_size=end - start)
+    blob = failure = None
+
+    def fetch(spec, deadline):
+        nonlocal blob, failure
+        if blob is None and failure is None:
+            try:
+                blob = cache.fetch(merged, deadline)
+                _event(cache.base, 'coalesced_get', images=len(group), bytes=len(blob),
+                       image_bytes=sum(item['block_size'] for item in group))
+            except Exception as exc:
+                failure = exc
+        if failure is not None:
+            if getattr(failure, 'status_code', None) == 416:
+                # Identify the invalid range individually so its neighbors can train.
+                return cache.fetch(spec, deadline)
+            raise failure
+        offset = spec['block_offset'] - start
+        return blob[offset:offset + spec['block_size']]
+
+    return fetch
+
+
+def _download_adjacent(specs, deadline):
+    from .node_cache import NodeCache
+
+    cache = NodeCache(specs[0]['runtime'])
+    # Holes left by existing pins can split a span. Do not fetch cached bytes
+    # just because their mailboxes arrived with otherwise adjacent requests.
+    missing = [spec for spec in specs if not (cache.root / (block_key(spec) + '.block')).is_file()]
+    fetches = {}
+    for group in adjacent_ranges(missing):
+        if len(group) > 1:
+            fetch = _range_fetch(cache, group)
+            fetches.update((block_key(spec), fetch) for spec in group)
+    return [_download_one(spec, deadline, cache=cache, fetch=fetches.get(block_key(spec))) for spec in specs]
+
+
 def _download_worker(commands, results):
     while True:
-        spec = commands.get()
-        if spec is None:
+        command = commands.get()
+        if command is None:
             return
-        try:
-            read_sample(spec, time.monotonic()+spec['runtime'].get('sample_deadline_seconds', 45))
-            if not (Path(spec['runtime']['cache_dir'])/(block_key(spec)+'.block')).is_file():
-                raise BosReadError('CachePublishFailed')
-            results.put((True, None, None))
-        except Exception as exc:
-            # Never forward raw SDK exception strings/signatures.
-            results.put((False, getattr(exc, 'code', type(exc).__name__), getattr(exc, 'status_code', None)))
+        group = command.get('coalesced')
+        cfg = command['runtime']
+        now = time.monotonic()
+        deadline = now + cfg.get('sample_deadline_seconds', 45)
+        if group is None:
+            results.put(_download_one(command, deadline))
+        else:
+            deadline = min(deadline, now + cfg.get('retry_budget_seconds', 40))
+            results.put({'outcomes': _download_adjacent(group, deadline)})
 
 
 class _PipeCommands:
@@ -89,18 +165,25 @@ class DownloadProcess:
         if self.process.poll() is None:
             self.process.kill()
         self.process.wait(timeout=5)
-        if getattr(self, 'staged_block', None) is not None:
-            self.staged_block.unlink(missing_ok=True)
+        for path in getattr(self, 'staged_blocks', ()):
+            path.unlink(missing_ok=True)
         self.process.stdin.close();self.process.stdout.close()
         self.process=None
 
     def submit(self, spec):
+        self._submit(spec, [spec])
+
+    def submit_group(self, group):
+        self._submit({'runtime': group[0]['runtime'], 'coalesced': group}, group)
+
+    def _submit(self, command, specs):
         if self.process is None:
             self._spawn()
-        shared = spec['runtime'].get('node_cache_dir')
-        self.staged_block = Path(shared) / f'{block_key(spec)}.tmp-{self.process.pid}' if shared else None
-        self.commands.put_nowait(spec)
-        self.deadline = time.monotonic() + float(spec['runtime'].get('sample_deadline_seconds', 45))
+        shared = command['runtime'].get('node_cache_dir')
+        self.staged_blocks = [Path(shared) / f'{block_key(spec)}.tmp-{self.process.pid}'
+                              for spec in specs] if shared else []
+        self.commands.put_nowait(command)
+        self.deadline = time.monotonic() + float(command['runtime'].get('sample_deadline_seconds', 45))
 
     def poll(self):
         try:
@@ -135,6 +218,7 @@ class BlockPrefetcher:
         else:
             self.download = DownloadProcess(worker_target)
         self.closed = False
+        self.last_failure = None
         self.stats = Counter()
 
     @property
@@ -177,11 +261,23 @@ class BlockPrefetcher:
     def ready(self, tag):
         return tag in self.requests and all(self.blocks[k]['ready'] for k in self.requests[tag])
 
-    def release(self, tag):
+    def failure(self, tag):
+        return next((self.blocks[k]['failure'] for k in self.requests.get(tag, ())
+                     if 'failure' in self.blocks[k]), None)
+
+    def release(self, tag, discard=False):
         keys = self.requests.get(tag, ())
         last = [key for key in keys if self.blocks[key]['refs'] == 1]
+        if discard:
+            for slot, key in list(self.inflight.items()):
+                if key in last:
+                    if self.node_download:
+                        self.download.cancel(slot)
+                    else:
+                        self.download.close()
+                    del self.inflight[slot]
         for key in last:
-            if not self.blocks[key]['ready'] or key in self.inflight.values():
+            if not discard and (not self.blocks[key]['ready'] or key in self.inflight.values()):
                 raise PrefetchFailure('Cannot release an unfinished BOS block')
         # Preserve the complete request if the node ledger is busy.
         if last and self.node_cache is not None:
@@ -199,12 +295,24 @@ class BlockPrefetcher:
         ok, code, status = outcome
         if ok:
             row['ready'] = True
+            self.last_failure = None
             self.stats['downloaded_blocks'] += 1
             self.stats['completed_block_bytes'] += row['spec']['block_size']
             return
-        transient = code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'CachePublishFailed', 'TimeoutError'} or status in {408,429,500,502,503,504}
-        exhausted = row['attempts'] >= int(self.options.get('max_download_rounds', 3))
         optional = self.options.get('mode') == 'pfs_backed'
+        self.last_failure = f'code={code}, status={status}'
+        if self.options.get('defer_bad_blocks') and (status in {404, 410, 416} or code in {
+                'ImageHashMismatch', 'ShortBlockRange', 'RangeLengthMismatch'}):
+            row['failure'] = self.last_failure
+            self.stats['deferred_blocks'] += 1
+            return
+        transient = (code in {'RetryBudgetExhausted', 'PrefetchDeadline', 'CachePublishFailed', 'TimeoutError'}
+                     or status in {408, 429, 500, 502, 503, 504})
+        if optional and isinstance(code, str) and code.startswith('PrefetchWorkerExit'):
+            transient = True
+        if self.options.get('defer_bad_blocks') and endpoint_failure(code, status):
+            transient = True
+        exhausted = row['attempts'] >= int(self.options.get('max_download_rounds', 3))
         if not transient or (exhausted and not optional):
             raise PrefetchFailure(f'BOS background download failed: code={code}, status={status}; quota retained')
         cooldown = float(self.options.get('retry_cooldown_seconds', 2))
@@ -214,6 +322,8 @@ class BlockPrefetcher:
             cooldown = max(30., cooldown)
             row['attempts'] = 0
             self.stats['cooldown_rounds'] += 1
+        if optional:
+            cooldown += random.uniform(0., cooldown * .25)
         row['not_before'] = now + cooldown
         self.stats['retry_rounds'] += 1
         from .resilient import _event
@@ -231,7 +341,7 @@ class BlockPrefetcher:
             self._finish_download(self.blocks[key], outcome, now)
         busy = set(self.inflight.values())
         candidates = ((key, row) for key, row in self.blocks.items()
-                      if key not in busy and not row['ready'] and row['not_before'] <= now)
+                      if key not in busy and not row['ready'] and 'failure' not in row and row['not_before'] <= now)
         slots = (slot for slot in range(self.download_slots) if slot not in self.inflight)
         for slot, (key, row) in zip(slots, candidates):
             if self.node_download:
@@ -271,7 +381,13 @@ class ReadyDispatcher:
             if getattr(self.prefetcher, 'runtime', {}).get('node_download_service') and sys.platform == 'linux':
                 # Linux niceness is per thread. Planning must yield CPU to the
                 # training thread and to the PFS worker processes.
-                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+                tid = threading.get_native_id()
+                try:
+                    if os.getpriority(os.PRIO_PROCESS, tid) < 10:
+                        os.setpriority(os.PRIO_PROCESS, tid, 10)
+                except OSError:
+                    # Container niceness restrictions are advisory for BOS.
+                    pass
             if self.prepare is not None:
                 self.prepare(self.stop)
             self._dispatch()
@@ -321,6 +437,8 @@ class ReadyDispatcher:
                 if specs:
                     admitted = self.prefetcher.admit(tag,specs)
                     if not admitted and getattr(self.prefetcher, 'node_cache', None) is not None:break
+            if self.options.get('defer_bad_blocks'):
+                pending = self._defer_failed(pending)
             pfs = next((i for i,(_,_,specs) in enumerate(pending) if not specs),None)
             bos = next((i for i,(tag,_,specs) in enumerate(pending) if specs and self.prefetcher.ready(tag)),None)
             chosen = bos if bos is not None and (pfs is None or streak >= self.options.get('max_pfs_streak',8)) else pfs
@@ -345,8 +463,36 @@ class ReadyDispatcher:
             self.stats['not_ready_polls'] += 1
             self.stop.wait(.01)
 
+    def _defer_failed(self, pending):
+        remaining = []
+        for tag, request, specs in pending:
+            failure = self.prefetcher.failure(tag)
+            if failure is None:
+                remaining.append((tag, request, specs))
+                continue
+            try:
+                self.prefetcher.release(tag, discard=True)
+            except TimeoutError:
+                # Preserve the reservation and its failure marker until the
+                # node ledger becomes available.
+                remaining.append((tag, request, specs))
+                continue
+            # Once released, keep this notification pending until the decoder
+            # inbox has room. It advances only the producer's private cursor.
+            while not self.stop.is_set():
+                try:
+                    self.jobs.put(DeferredBosBatch(tag, failure), timeout=.02)
+                    self.stats['deferred_batches'] += 1
+                    break
+                except queue.Full:
+                    self._drain_releases()
+        return remaining
+
     def close(self):
         self.stop.set()
+        if self.thread.ident is None:
+            self.prefetcher.close()
+            return
         self.thread.join(timeout=10)
         if self.thread.is_alive():
             raise PrefetchFailure('BOS dispatcher did not stop')

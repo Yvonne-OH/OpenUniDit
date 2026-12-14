@@ -86,21 +86,25 @@ class BucketBatchSampler(Sampler[list[int]]):
 
     def _activate_tar_locality(self, pools, offsets, rng_seed):
         from data.samplers.tar_locality import reorder_for_tar_locality
-        for key, pool in pools.items():
-            start = offsets[key]
-            if start >= len(pool):
-                continue
-            # Do not consume the legacy RNG: bucket order and the old prefix
-            # must remain reproducible across migration and resumed iterators.
-            seed_text = f"tar-locality-v1\0{rng_seed}\0{key}".encode()
-            block_seed = int.from_bytes(hashlib.sha256(seed_text).digest()[:8], "little")
-            pool[start:] = reorder_for_tar_locality(
-                pool[start:], self.sort_keys_fn,
-                rank_batch_size=self._batch_size_for_bucket(key),
-                world_size=self.world_size,
-                block_samples=self.tar_locality_order["block_samples"],
-                seed=block_seed, read_columns_fn=self._tar_read_columns_fn,
-                as_array=isinstance(pool, np.ndarray))
+        from tqdm.auto import tqdm
+
+        remaining = [(key, pool, offsets[key]) for key, pool in pools.items() if offsets[key] < len(pool)]
+        with tqdm(remaining, desc="TAR 聚簇排序", unit="桶", dynamic_ncols=True,
+                  disable=self.rank != 0 or not remaining) as progress:
+            for key, pool, start in progress:
+                # Do not consume the legacy RNG: bucket order and the old prefix
+                # must remain reproducible across migration and resumed iterators.
+                seed_text = f"tar-locality-v1\0{rng_seed}\0{key}".encode()
+                block_seed = int.from_bytes(hashlib.sha256(seed_text).digest()[:8], "little")
+                pool[start:] = reorder_for_tar_locality(
+                    pool[start:], self.sort_keys_fn,
+                    rank_batch_size=self._batch_size_for_bucket(key),
+                    world_size=self.world_size,
+                    block_samples=self.tar_locality_order["block_samples"],
+                    seed=block_seed, read_columns_fn=self._tar_read_columns_fn,
+                    as_array=isinstance(pool, np.ndarray),
+                    on_phase=lambda phase: progress.set_postfix_str(
+                        f"{key} · {len(pool)-start:,} 条 · {phase}"))
 
     def set_epoch(self, epoch: int) -> None:
         self.epoch = max(0, int(epoch))

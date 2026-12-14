@@ -138,6 +138,7 @@ def render_settings_table(rows):
 def parse_args():
     parser = argparse.ArgumentParser(description="Giga-Exp stage_1 T2I 推理")
     parser.add_argument("--prompt", action="append", default=[], help="单条 prompt, 可重复传入构成 list")
+    parser.add_argument("--reference-image", action="append", type=Path, default=[], help="Reference image in prompt order; repeat for multiple inputs")
     parser.add_argument("--prompt-file", type=Path, default=None, help="prompt 文件, 每行一条, 空行忽略")
     parser.add_argument("--config", default="configs/stage_1.yaml")
     parser.add_argument("--checkpoint", type=Path, default=None, help="权重文件或含 step-* 的目录; 缺省取 output_dir/checkpoints/weights 最新")
@@ -265,12 +266,15 @@ def encode_cfg_prompts(tokenizer, encoder, prompts, negative_prompt, device, lay
 
 
 @torch.no_grad()
-def sample_batch(model, x, text, mask, neg, neg_mask, *, steps, guidance, shift, dtype):
+def sample_batch(model, x, text, mask, neg, neg_mask, *, steps, guidance, shift, dtype, references=()):
     """flow ODE: σ 从 1(纯噪声) → 0(数据), schedule 与训练分布一致 (shift 变换), 步长取相邻 σ 差."""
     def shift_sigma(u):
         return shift * u / (1.0 + (shift - 1.0) * u)
 
     model.eval()
+    ref_args = {}
+    if references:
+        ref_args["reference_latents"] = [r.expand(x.shape[0]*2, -1, -1, -1, -1) for r in references]
     step_iter = trange(steps, desc="  ⏳ ODE", leave=False, unit="step", colour="#FFD75F") if trange else range(steps)
     for i in step_iter:
         sigma = shift_sigma(1.0 - i / steps)
@@ -282,7 +286,7 @@ def sample_batch(model, x, text, mask, neg, neg_mask, *, steps, guidance, shift,
             torch.cat((x, x), 0).to(dtype),
             timestep,
             torch.cat((neg, text), 0),
-            torch.cat((neg_mask, mask), 0),
+            torch.cat((neg_mask, mask), 0), **ref_args,
         ).float()
         v_uncond, v_cond = v_all.chunk(2, 0)
         v = v_uncond + guidance * (v_cond - v_uncond)
@@ -360,12 +364,28 @@ def main():
     expected_encoder = text_encoder_metadata(tc)
     if isinstance(metadata, dict) and metadata.get("text_encoder") != expected_encoder:
         log_warn("checkpoint 的文本编码器元数据与当前配置不同/缺失；旧编码器权重需要先适配新条件特征")
-    load_compatible_state_dict(model, state, metadata)
+    if args.reference_image and (not cfg["model"].get("reference_conditioning") or "e_ref" not in state):
+        raise ValueError("Reference inference requires a reference-conditioned config and checkpoint")
+    if cfg["model"].get("reference_conditioning"):
+        model.load_state_dict(state, strict=True)
+    else:
+        load_compatible_state_dict(model, state, metadata)
     log_ok(f"📦 模型就绪: {checkpoint.name} (step {step})")
 
     z_dim = vae.config.z_dim
     compress = vae.config.scale_factor_spatial
     mean, std_inv = wan_latent_stats(vae, device)
+    references = []
+    if args.reference_image:
+        from PIL import Image
+        from data.datasets.reference_edit import image_pixels, encode_references
+        pixels = []
+        for path in args.reference_image:
+            with Image.open(path) as image:
+                ref = image_pixels(image, cfg["dataset"]["long_edge"], pixel_multiple,
+                                   target_size=(args.width, args.height))
+                pixels.append(dict(modality="image", pixels=ref[None]))
+        references = encode_references(vae, pixels, mean, std_inv, dtype)
     layer = tc.get("layer")
     max_length = tc.get("max_length", 512)
     # ── attention profiling 初始化 (attn_profile=None 时零开销) ──
@@ -400,6 +420,8 @@ def main():
     batch_range = range(0, len(prompts), args.batch_size)
     batch_iter = (tqdm(batch_range, total=total_batches, desc="🎨 采样", unit="batch", colour="#5FD7FF")
                   if tqdm else batch_range)
+    if references:
+        manifest["reference_images"] = [str(path) for path in args.reference_image]
     for start in batch_iter:
         batch_index = list(range(start, min(start + args.batch_size, len(prompts))))
         batch_prompts = prompts[start:start + args.batch_size]
@@ -420,7 +442,7 @@ def main():
             batch_profiler = DiTAttentionProfiler(model, **prof_kwargs)
         with (batch_profiler if batch_profiler is not None else contextlib.nullcontext()):
             x = sample_batch(model, x, text, mask, neg, neg_mask,
-                             steps=args.steps, guidance=args.guidance_scale, shift=shift, dtype=dtype)
+                             steps=args.steps, guidance=args.guidance_scale, shift=shift, dtype=dtype, references=references)
         if batch_profiler is not None:
             prof_dir = output_dir / "attn_profile" / f"batch_{start:03d}"
             prof_summary = batch_profiler.save(prof_dir)

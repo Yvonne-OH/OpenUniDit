@@ -240,6 +240,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(ns["restore_data_cursor"](engine, FixedSampler(6),1,2,logging.getLogger("test")),(0,2))
 
     def test_fixed_validation_repeats_pixels_across_steps(self):
+        from PIL import Image
+
         ns = helper_namespace()
         class Module(torch.nn.Module):
             def __init__(self):
@@ -264,8 +266,9 @@ class RuntimeTests(unittest.TestCase):
                   encode_text=lambda e,i,l:torch.zeros(2,2,4), wandb=SimpleNamespace(), swanlab=SimpleNamespace())
         vae=SimpleNamespace(dtype=torch.float32,config=SimpleNamespace(scale_factor_spatial=16,z_dim=1,latents_mean=[0.],latents_std=[1.]),
              decode=lambda z:SimpleNamespace(sample=torch.nn.functional.interpolate(z[:,:,0].repeat(1,3,1,1),scale_factor=16,mode="nearest").unsqueeze(2)))
+        chinese = '牌匾写着「今日营业」<示例> & OPEN'
         cfg={"components":{"text_encoder":{}},"scheduler":{"shift":3},"validation":{"num_inference_steps":2,
-             "fixed":{"enabled":True,"seed":42,"image_size":[32,32],"prompts":[{"id":"count","prompt":"three apples"},{"id":"text","prompt":"HELLO WORLD"}]}}}
+             "fixed":{"enabled":True,"seed":42,"image_size":[32,32],"prompts":[{"id":"count","prompt":"three apples"},{"id":"text","prompt":chinese}]}}}
         plan=ns["fixed_validation_plan"](cfg)
         self.assertEqual([p["seed"] for p in plan],[42,43])
         engine=Engine()
@@ -282,11 +285,45 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(a.read_bytes(),b.read_bytes())
                 meta=json.loads(b.with_suffix(".json").read_text())
                 self.assertEqual(meta["group"],"fixed")
+                self.assertEqual(meta["grid_row_offsets"], [0])
+                with Image.open(b) as image:
+                    self.assertEqual(image.size, (32, 32))
+            preview = b.parent / "preview"
+            page = (preview / "index.html").read_text(encoding="utf-8")
+            self.assertIn('charset="utf-8"', page)
+            self.assertIn("今日营业」&lt;示例&gt; &amp; OPEN", page)
+            self.assertIn('src="images/text.png"', page)
+            self.assertEqual((preview / "images" / "text.png").read_bytes(), b.read_bytes())
+            self.assertIn(chinese, (preview / "prompts" / "text.txt").read_text(encoding="utf-8"))
+            self.assertIn("step-00000200/preview/index.html",
+                          (b.parent.parent / "index.html").read_text(encoding="utf-8"))
             self.assertTrue(engine.training)
             engine.zero_stage = 3
             with self.assertRaisesRegex(ValueError, "replicated model weights"):
                 ns["run_fixed_validation"](engine, vae, Tokenizer(), None, "cpu", torch.float32,
                                            1, 0, cfg, Path(tmp), logging.getLogger("test"), None)
+
+    def test_validation_preview_backfills_a_legacy_rank_grid(self):
+        from PIL import Image
+        from optimizations.validation_preview import write_step_preview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            step_dir = Path(tmp) / "validation" / "step-00000005"
+            step_dir.mkdir(parents=True)
+            Image.new("RGB", (72, 152)).save(step_dir / "rank0.png")
+            raw = ["书山有路", "学海无涯"]
+            formatted = [f"训练模板 {prompt}" for prompt in raw]
+            (step_dir / "rank0.json").write_text(json.dumps(
+                {"pixel_size": [32, 32], "prompts": formatted, "raw_prompts": raw},
+                ensure_ascii=False), encoding="utf-8")
+            page = write_step_preview(step_dir)
+            html = page.read_text(encoding="utf-8")
+            self.assertIn('top:-131.250000%', html)
+            self.assertIn('top:-375.000000%', html)
+            self.assertEqual(html.count('src="images/rank0.png"'), 2)
+            self.assertNotIn("训练模板", html)
+            self.assertEqual((page.parent / "prompts" / "rank0.txt").read_text(encoding="utf-8"),
+                             "1. 书山有路\n\n2. 学海无涯\n")
 
 
 def run_deepspeed_loop():

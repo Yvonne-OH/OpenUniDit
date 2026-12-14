@@ -8,7 +8,9 @@ from bisect import bisect_right
 from collections import deque
 from itertools import accumulate
 import copy
+import math
 import queue
+import random
 import threading
 import time
 
@@ -172,6 +174,14 @@ class OptionalBosStream(ReadyDataStream):
         self._bos_queue = queue.Queue(decoded_capacity)
         self._bos_pending=None;self._bos_error=None;self._bos_stream=None
         self._bos_thread=None;self._pfs_stream=None
+        self._bos_retry_at = 0.
+        self._bos_restarts = 0
+        self._bos_deferred = 0
+        self._bos_last_failure = None
+        self._recovery_min = float(options.get('recovery_min_seconds', 30))
+        self._recovery_max = float(options.get('recovery_max_seconds', 300))
+        if not 0 < self._recovery_min <= self._recovery_max or not math.isfinite(self._recovery_max):
+            raise ValueError('Invalid optional BOS recovery delay')
         if collate_fn is None:
             from data.lmdb_dataset import collate_image_batch
             collate_fn=collate_image_batch
@@ -183,46 +193,93 @@ class OptionalBosStream(ReadyDataStream):
             self._pfs_stream=ReadyDataStream(pfs_data,sampler.pfs,training_cfg,logger,
                                             resume_state=pstate,signature=signature,collate_fn=collate_fn)
         if self._bos_remaining:
-            try:
-                from optimizations.bos_ready_stream import BosReadyDataStream
-                bos_data=copy.copy(data);bos_data.bos_config=copy.deepcopy(data.bos_config)
-                bos_data.bos_config['concurrency_per_node']=int(bos_data.bos_config.get('async_prefetch',{}).get('download_concurrency_per_node',2))
-                if bos_data.bos_config['concurrency_per_node']<=0:raise ValueError('Invalid optional BOS download concurrency')
-                bcfg=dict(training_cfg,num_workers=1,dataloader_prefetch_factor=1,prefetch_factor=1)
-                self._bos_stream=BosReadyDataStream(bos_data,sampler.bos,bcfg,logger,
-                                                    resume_state=bstate,signature=signature,collate_fn=collate_fn,background_poll=True)
-                self._bos_thread=threading.Thread(target=self._produce_bos,name='optional-bos-decode',daemon=True)
-                self._bos_thread.start()
-            except Exception as exc:
-                self._bos_error=safe_bos_failure(exc)
-                logger.warning('Optional BOS unavailable at startup (%s); PFS continues',self._bos_error)
+            self._bos_thread = threading.Thread(target=self._produce_bos, args=(bstate, collate_fn),
+                                                name='optional-bos-decode', daemon=True)
+            self._bos_thread.start()
 
-    def _produce_bos(self):
+    def _new_bos_stream(self, state, collate_fn):
+        from optimizations.bos_ready_stream import BosReadyDataStream
+        data = copy.copy(self.data)
+        data.bos_config = copy.deepcopy(self.data.bos_config)
+        data.bos_config['concurrency_per_node'] = int(
+            data.bos_config.get('async_prefetch', {}).get('download_concurrency_per_node', 2))
+        bcfg = dict(self.training_cfg, num_workers=1, dataloader_prefetch_factor=1, prefetch_factor=1)
+        return BosReadyDataStream(data, self.sampler.bos, bcfg, self.logger, resume_state=state,
+                                  signature=self.signature, collate_fn=collate_fn, background_poll=True)
+
+    def _close_bos_stream(self):
+        stream = self._bos_stream
+        if stream is not None:
+            stream.close()
+            self._bos_stream = None
+
+    def _produce_bos(self, resume_state, collate_fn):
         from optimizations.bos_ready_stream import BosNotReady
+        remaining = self._bos_remaining
+        delay = self._recovery_min
         try:
-            to_publish = self._bos_remaining
-            while to_publish:
-                if self._stop.is_set():break
+            while remaining and not self._stop.is_set():
+                published_request = None
                 try:
-                    batch=self._bos_stream.next_batch()
-                except BosNotReady:
-                    self._stop.wait(.01)
-                    continue
-                epoch,offset=_request_tag(batch)
-                batch[REQUEST_KEY]=(epoch,offset+len(self.sampler.pfs))
-                while not self._stop.is_set():
-                    try:self._bos_queue.put(batch,timeout=.1);break
-                    except queue.Full:pass
-                to_publish -= 1
+                    stream = self._bos_stream = self._new_bos_stream(resume_state, collate_fn)
+                    while remaining and not self._stop.is_set():
+                        try:
+                            batch = stream.next_batch()
+                        except BosNotReady:
+                            self._stop.wait(.01)
+                            continue
+                        except TaggedDataError as exc:
+                            if exc.category != 'bos_deferred':
+                                raise
+                            # The producer advances past the bad request this
+                            # run. The training ledger never sees the tag.
+                            published_request = stream.last_request
+                            self._bos_deferred += 1
+                            remaining -= 1
+                            if self._bos_deferred <= 5 or self._bos_deferred % 100 == 0:
+                                self.logger.warning('BOS batch deferred; quota retained: %s', exc)
+                            continue
+                        epoch, offset = _request_tag(batch)
+                        batch[REQUEST_KEY] = (epoch, offset + len(self.sampler.pfs))
+                        while not self._stop.is_set():
+                            try:
+                                self._bos_queue.put(batch, timeout=.1)
+                                break
+                            except queue.Full:
+                                pass
+                        published_request = stream.last_request
+                        remaining -= 1
+                        if self._bos_error is not None:
+                            self.logger.info('Optional BOS recovered and produced a decoded batch')
+                            self._bos_error = None
+                            delay = self._recovery_min
+                except Exception as exc:
+                    if self._stop.is_set():
+                        break
+                    self._bos_error = self._bos_last_failure = safe_bos_failure(exc)
+                    stream = self._bos_stream
+                    if stream is not None:
+                        pending = stream.last_request is not None and stream.last_request != published_request
+                        resume_state = stream.state_dict(pending_batch=pending)
+                    # Preserve successfully queued batches and restart only
+                    # the private producer state. Training never waits here.
+                    self._close_bos_stream()
+                    wait = min(self._recovery_max, delay + random.uniform(0., delay * .25))
+                    self._bos_retry_at = time.monotonic() + wait
+                    self.logger.warning('Optional BOS background failure (%s); retry in %.1fs; PFS continues',
+                                        self._bos_error, wait)
+                    if self._stop.wait(wait):
+                        break
+                    self._bos_retry_at = 0.
+                    self._bos_restarts += 1
+                    delay = min(self._recovery_max, delay * 2)
         except Exception as exc:
-            if not self._stop.is_set():
-                self._bos_error=safe_bos_failure(exc)
-                self.logger.warning('Optional BOS disabled after background failure (%s); PFS continues',self._bos_error)
+            self._bos_error = self._bos_last_failure = safe_bos_failure(exc)
+            self.logger.warning('Optional BOS recovery could not complete (%s); PFS continues', self._bos_error)
         finally:
-            # Cancel network work and release this rank's pins off the training
-            # path, including when another rank still uses the node scheduler.
+            self._bos_retry_at = 0.
             try:
-                self._bos_stream.close()
+                self._close_bos_stream()
             except Exception as exc:
                 self.logger.warning('Optional BOS cleanup failed (%s)', safe_bos_failure(exc))
 
@@ -294,6 +351,7 @@ class OptionalBosStream(ReadyDataStream):
                    if not isinstance(batch, dict) or not batch.get('_optional_bos_padding')]
         state=super().state_dict(pending_batch,batches)
         state['optional_bos']={'policy':self.sampler.optional_bos_policy,'background_failure':self._bos_error,
+                               'deferred_batches':self._bos_deferred, 'producer_restarts':self._bos_restarts,
                                'early_end':self.quota_exhausted}
         return state
 
@@ -301,6 +359,9 @@ class OptionalBosStream(ReadyDataStream):
         return {'data/bos_optional_remaining_rank0':float(self._bos_remaining),
                 'data/pfs_remaining_rank0':float(self._pfs_remaining),
                 'data/bos_optional_ready_batches_rank0':float(self._bos_queue.qsize()+bool(self._bos_pending)),
+                'data/bos_deferred_batches_rank0':float(self._bos_deferred),
+                'data/bos_producer_restarts_rank0':float(self._bos_restarts),
+                'data/bos_recovery_wait_seconds_rank0':max(0., self._bos_retry_at-time.monotonic()),
                 'data/bos_optional_failed_rank0':float(self._bos_error is not None)}
 
     def summary(self,pending_batch=None,unconsumed_batches=()):
@@ -310,7 +371,9 @@ class OptionalBosStream(ReadyDataStream):
         return dict(planned_pfs_batches=len(self.sampler.pfs)*self.sampler.max_epochs,
                     planned_bos_batches=len(self.sampler.bos)*self.sampler.max_epochs,
                     unconsumed_pfs_batches=pfs_left,unconsumed_bos_batches=bos_left,
-                    bos_failure=self._bos_error,ended_early=self.quota_exhausted)
+                    bos_failure=self._bos_error, bos_last_failure=self._bos_last_failure,
+                    bos_deferred_batches=self._bos_deferred, bos_producer_restarts=self._bos_restarts,
+                    ended_early=self.quota_exhausted)
 
     def restart(self):
         raise RuntimeError('Optional stream requires checkpoint restart, not cursor guessing')

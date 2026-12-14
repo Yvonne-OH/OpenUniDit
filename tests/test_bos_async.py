@@ -88,6 +88,8 @@ class Tests(unittest.TestCase):
                 cls.network['calls']+=1
                 time.sleep(cls.network['delay'])
                 code=(503 if cls.network['calls'] <= cls.network.get('fail_first',0) else cls.network['status'])
+                if self.path.split('?', 1)[0].rsplit('/', 1)[-1] in cls.network.get('missing_objects', ()):
+                    code = 404
                 self.send_response(code)
                 self.send_header('Content-Length',str(len(cls.blob)))
                 self.send_header('Content-Range',f'bytes 0-{len(cls.blob)-1}/{len(cls.blob)}')
@@ -100,7 +102,7 @@ class Tests(unittest.TestCase):
     def tearDownClass(cls):cls.server.shutdown();cls.server.server_close()
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();root=Path(self.tmp.name)
-        self.network.update(delay=0.,status=206,calls=0,fail_first=0)
+        self.network.update(delay=0.,status=206,calls=0,fail_first=0,missing_objects=())
         cred=root/'cred.json';cred.write_text(json.dumps({'ak':'fake-only','sk':'fake-only'}))
         addr=socket.gethostbyname(socket.gethostname())
         self.cfg={'credentials_file':str(cred),'connection':{'endpoint':f'http://{addr}:{self.server.server_port}',
