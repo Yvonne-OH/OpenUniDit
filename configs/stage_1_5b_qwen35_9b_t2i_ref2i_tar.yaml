@@ -31,7 +31,7 @@ monitoring:
 model:
   # true：Dense DiT dual/basis 按 mask 打包文本和图像，有效行参与计算；feature_layers 仍走完整矩形序列。
   # false：使用原 dense 路径。回退时设为 false 后重新启动，沿用同一权重。
-  packed_dit: false
+  packed_dit: true
   reference_conditioning: true
   max_conditioned_tokens: 8192  # target + all ordered references + padded text
   # 选择性 AC: (8,3)+0.8 激活比 (8,2)+0.5 还低 ~24%; (8,4)+0.75 已实测 OOM
