@@ -200,6 +200,7 @@ dataset:
   # Sources enter the existing bucket pool by sample count, not a fixed BOS percentage.
   bos_dataset:
     enabled: true
+    index_workers: 8  # 索引构建并行度（默认 2，上限 8）；首次引入新数据源时用，复用共享缓存已建分片
     credentials_file: /home/jovyan/pfs/users/zhanqian.wu/.private_aihc/center_bos_public_20261201.json
     connection:
       endpoint: https://bj.bcebos.com
