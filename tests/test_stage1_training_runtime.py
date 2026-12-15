@@ -26,7 +26,7 @@ SOURCE = Path(os.environ.get("GIGA_TRAIN_SOURCE", Path(__file__).resolve().paren
 sys.path.insert(0, str(SOURCE.parents[2]))
 TREE = ast.parse(SOURCE.read_text())
 HELPERS = {"_safe_log", "_data_error_category", "TrainingDataStream", "next_training_batch", "sample_loss_scale", "set_lr",
-           "_read_checkpoint_metadata", "_read_weight_metadata", "save_pure_weights", "load_pure_weights",
+           "_read_checkpoint_metadata", "_read_weight_metadata", "save_pure_weights", "save_training_snapshot", "load_pure_weights",
            "atomic_write", "save_torch_weights", "sampler_signature", "restore_data_cursor",
            "checkpoint_distributed", "load_weight_candidates", "fixed_validation_plan",
            "run_fixed_validation", "run_next_batch_validation", "wan_latent_stats",
@@ -435,7 +435,12 @@ def run_deepspeed_loop():
         helpers = [node for node in main.body if isinstance(node, ast.FunctionDef)
                    and node.name in {"fetch_microbatch", "encode_captions"}]
         from collections import deque
-        ns.update(lookahead=None, text_stream=None, throughput_window=deque())
+        from optimizations.data_cursor_start import stamp_data_origin
+        from optimizations.data_step_info import DataStepInfo, data_supply_metrics, log_training_step
+        ns.update(ema=None, mix=None, lookahead=None, text_stream=None, throughput_window=deque(),
+                  data_step_info=DataStepInfo({}, rank, ns["logger"], stream),
+                  stamp_data_origin=stamp_data_origin, data_supply_metrics=data_supply_metrics,
+                  log_training_step=log_training_step, display_step_panel=None, console_color=False)
         exec(compile(ast.Module(body=[*helpers, loop], type_ignores=[]), str(SOURCE), "exec"), ns)
     assert engine.global_steps == 4, engine.global_steps
     assert engine.micro_steps == 8, engine.micro_steps

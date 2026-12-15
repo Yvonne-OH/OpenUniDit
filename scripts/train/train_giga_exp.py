@@ -675,6 +675,20 @@ def save_pure_weights(engine, output_dir, step):
     save_torch_weights(state, weight_dir / "latest.pt", progress_metadata)
 
 
+def save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema):
+    tag = f"step-{step}"
+    state = {"step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,
+             "giga_semantic_metadata": _semantic_metadata(engine.module)}
+    if ema is not None:
+        state["zero2_ema"] = ema.checkpoint_spec(step)
+    engine.save_checkpoint(str(checkpoint_dir), tag=tag, client_state=state)
+    save_pure_weights(engine, output_dir, step)
+    if ema is not None:
+        target = output_dir / "checkpoints" / "ema" / f"step-{step:08d}.safetensors"
+        ema.save(checkpoint_dir / tag, target, state["zero2_ema"], engine.module,
+                 state["giga_semantic_metadata"], atomic_write)
+
+
 def prune_state_checkpoints(checkpoint_dir, keep):
     """state 完整 checkpoint 只保留最近 keep 个, 纯 weights 快照不清理。"""
     if keep <= 0:
@@ -1368,13 +1382,16 @@ def print_banner(cfg, rank):
         print(f"   [{key}] {json.dumps(cfg[key], ensure_ascii=False, default=str)}", flush=True)
 
 
-def main():
+def main(cleanup):
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="configs/stage_1.yaml")
     args = parser.parse_args()
     # 开启 TF32: Tensor Core matmul 加速 fp32 计算 (2026-11-25 实测 GPU 功率仅 50%)
     torch.set_float32_matmul_precision("high")
     cfg = yaml.safe_load((ROOT / args.config).read_text()) if not Path(args.config).is_absolute() else yaml.safe_load(Path(args.config).read_text())
+    from optimizations.training_gc import TrainingGC
+    gc_policy = TrainingGC(cfg["training"].get("manual_gc_interval", 0))
+    cleanup.callback(gc_policy.close)
     from optimizations.data_cursor_start import parse_data_cursor_start
     parse_data_cursor_start(cfg["training"].get("data_cursor_start", "auto"))
     if cfg["training"].get("bos_resume_policy", "strict") not in ("strict", "step"):
@@ -1389,6 +1406,9 @@ def main():
     validate_backend(cfg)
     cfg.setdefault("distributed", {})
     selected_backend = backend_name(cfg)
+    ema_options = cfg.get("ema", {})
+    if ema_options.get("enabled", False) and selected_backend != "deepspeed":
+        raise ValueError("ema.enabled requires DeepSpeed ZeRO-2")
     torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", 0)))
     if selected_backend == "deepspeed":
         import deepspeed
@@ -1502,6 +1522,7 @@ def main():
     #   文件/目录路径 → 指定纯权重恢复。
     resume_mode = str(cfg["training"].get("resume_mode", "auto"))
     step = 0
+    ema_spec = ema_dir = None
     if resume_mode == "state":
         resume_tag = latest_state_tag(checkpoint_dir)
         if resume_tag is None:
@@ -1513,12 +1534,14 @@ def main():
             with _loud_phase(rank, logger, f"🔄 恢复 DeepSpeed checkpoint {resume_tag} (含 optimizer)", hint=hint):
                 load_path, client_state = load_training_checkpoint(engine, checkpoint_dir, resume_tag)
                 step = int(client_state.get("step", int(resume_tag.removeprefix("step-"))))
+            ema_spec = client_state.get("zero2_ema")
+            ema_dir = checkpoint_dir / resume_tag
             if rank == 0:
                 _blue_print(f"🔁 checkpoint {resume_tag} 恢复完成: 从 step={step} 继续训练")
             logger.info("🔁 已恢复完整 DeepSpeed checkpoint %s (含 optimizer), 从 step=%d 继续训练", resume_tag, step)
         except Exception as exc:
-            if selected_backend != "deepspeed":
-                raise  # Never silently reset FSDP optimizer state on failed exact resume.
+            if selected_backend != "deepspeed" or ema_options.get("enabled", False):
+                raise  # Exact EMA or FSDP resume cannot silently reset optimizer state.
             with _loud_phase(rank, logger, "🔄 完整恢复失败, 降级为纯权重恢复"):
                 step = load_pure_weights(engine, output_dir)
             if rank == 0:
@@ -1550,6 +1573,11 @@ def main():
         if rank == 0:
             _blue_print("🆕 resume_mode=none: 从 step=0 开始训练")
             logger.info("🆕 resume_mode=none, 从 step=0 开始训练")
+
+    ema = None
+    if ema_options.get("enabled", False):
+        from optimizations.zero2_ema import Zero2EMA
+        ema = Zero2EMA.create(engine, ema_options, step, ema_dir, ema_spec)
 
     with _loud_phase(rank, logger, "📦 数据集索引加载",
                      hint="(mmap 列式索引: rank0 构建/加载, 其余 rank 只读映射共享; 首次构建约数分钟, 命中缓存秒级)"):
@@ -1853,6 +1881,7 @@ def main():
         progress = tqdm(total=max_steps, initial=step, dynamic_ncols=True, desc="🚂 stage_1")
     throughput_window = collections.deque()  # (时刻, 累计样本), 60s 滑动窗口算 samples/s
     lookahead = None  # 跨 step 预取缓存: ((batch, fetch_s, read_s), prepared_text), step 边界保持
+    gc_policy.start(step, rank, logger, device)
     while step < max_steps and not getattr(data_stream, "quota_exhausted", False):
         next_step = step + 1
         data_step_info.begin()
@@ -2038,6 +2067,8 @@ def main():
             micro_bucket_counts.scatter_add_(0, bins, torch.ones_like(per_sample_loss, dtype=torch.float32))
         if engine.global_steps != updates_before + 1:
             raise RuntimeError("Expected exactly one optimizer update per training step")
+        if ema is not None:
+            ema.update(engine)
         step = next_step
         # One small collective/copy for loss, sigma and all diagnostic bins.
         # Per-bin .item() calls otherwise create a series of tiny CUDA launches
@@ -2048,6 +2079,9 @@ def main():
         with data_step_info.phase("metric_sync", gpu=False):
             dist.all_reduce(global_metrics)
             global_metrics = global_metrics.tolist()
+        # The existing all-reduce and host read align ranks without another barrier.
+        if cfg["training"].get("manual_gc_interval", 0):
+            gc_policy.after_update(step)
         metric_loss, metric_sigma, metric_samples = global_metrics[:3]
         global_io = dict(zip(local_io, global_metrics[3:bucket_offset])) if local_io is not None else None
         bucket_sums = global_metrics[bucket_offset:bucket_offset + SIGMA_BUCKETS]
@@ -2204,15 +2238,12 @@ def main():
             if mix:
                 engine.giga_data_cursor["reference_mix"] = mix.state_dict()
             stamp_data_origin(engine)
-            engine.save_checkpoint(str(checkpoint_dir), tag=f"step-{step}", client_state={
-                "step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,
-                "giga_semantic_metadata": _semantic_metadata(engine.module),
-            })
-            save_pure_weights(engine, output_dir, step)
+            save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema)
             if rank == 0:
                 prune_state_checkpoints(checkpoint_dir, int(cfg["training"].get("state_checkpoints_keep", 2)))
             dist.barrier()
 
+    gc_policy.close()
     if getattr(data_stream, "optional_bos", False):
         # Save the real completed update and exact remaining quotas. Early end
         # never pretends that unavailable BOS was trained or increments step.
@@ -2223,11 +2254,7 @@ def main():
         if mix:
             engine.giga_data_cursor["reference_mix"] = mix.state_dict()
         stamp_data_origin(engine)
-        engine.save_checkpoint(str(checkpoint_dir), tag=f"step-{step}", client_state={
-            "step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,
-            "giga_semantic_metadata": _semantic_metadata(engine.module),
-        })
-        save_pure_weights(engine, output_dir, step)
+        save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema)
         summaries = [None] * dist.get_world_size()
         dist.all_gather_object(summaries, data_stream.summary(pending_batch=pending_batch, unconsumed_batches=unconsumed))
         if rank == 0:
@@ -2253,4 +2280,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    from contextlib import ExitStack
+    with ExitStack() as cleanup:
+        main(cleanup)

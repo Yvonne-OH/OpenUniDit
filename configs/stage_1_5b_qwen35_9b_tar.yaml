@@ -5,7 +5,7 @@ seed: 42
 
 distributed:
   backend: deepspeed
-  config: configs/zero2.json
+  config: configs/zero2_qwen35_9b_dense_160.json
   world_size: 32
   timeout_seconds: 14400
 
@@ -28,13 +28,20 @@ monitoring:
   phase_timings: true
   per_layer: [0, 17, 35]
 
+# 每次成功更新后平滑本卡的 ZeRO-2 主权重。随完整 state 续训，推理权重单独导出。
+ema:
+  enabled: true
+  decay: 0.9999
+  update_every: 1
+  dtype: float32
+  sharded: true
+
 model:
   # true：Dense DiT dual/basis 按 mask 打包文本和图像，有效行参与计算；feature_layers 仍走完整矩形序列。
   # false：使用原 dense 路径。回退时设为 false 后重新启动，沿用同一权重。
-  packed_dit: true
-  # 选择性 AC: (8,3)+0.8 激活比 (8,2)+0.5 还低 ~24%; (8,4)+0.75 已实测 OOM
-  activation_checkpointing: true
-  activation_checkpointing_ratio: 0.65
+  packed_dit: false
+  activation_checkpointing: false
+  activation_checkpointing_ratio: 0.65  # 仅在重新开启激活重算时使用
   adaln_type: basis
   adaln_rank: 64
   text_trans:
@@ -357,15 +364,14 @@ dataset:
     512_square: 0.40
     512x384: 0.30
     384x512: 0.25
-  # 覆盖 training.batch_size_per_device; 256×8=8192 img tok, 512×3=12288 img tok (ratio 0.8)
-  # 实测: (8,2)+0.5 稳定 ~78.5GiB 峰值; (8,4)+0.75 OOM; (8,3)+0.8 激活比 (8,2)+0.5 低 ~24%
+  # 各桶每卡 4 张，累积 4 次。160 卡每次更新共 2560 张。
   bucket_batch_sizes:
-    256_square: 8
-    256x192: 8
-    192x256: 8
-    512_square: 8
-    512x384: 8
-    384x512: 8
+    256_square: 4
+    256x192: 4
+    192x256: 4
+    512_square: 4
+    512x384: 4
+    384x512: 4
 
 validation:
   enabled: true
@@ -526,13 +532,14 @@ validation:
 
 
 training:
+  manual_gc_interval: 200  # 所有 rank 每 200 个更新步统一回收循环引用，设 0 恢复自动 GC
   bos_resume_policy: step  # 2026-12-03 · 优先恢复实际游标，不兼容时允许按步数近似续读
   enabled: true
   t2v_only: true
   cfg_dropout: 0.1
   batch_size_per_device: 4
   cpu_cfg_dropout: true
-  prefetch_text_encoding: false
+  prefetch_text_encoding: true  # 在当前微批反向传播时编码下一批文本
   num_workers: 2
   ready_data_pipeline: true
   dataloader_prefetch_factor: 4
@@ -559,13 +566,11 @@ training:
   weight_decay: 0.005
   lr_scheduler: cosine
   lr_warmup_steps: 500
-  gradient_accumulation_steps: 2
+  gradient_accumulation_steps: 4
   checkpointing_steps: 2000
   state_checkpoints_keep: 1
-  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/checkpoints/weights/step-00162000.safetensors  # 2026-12-15 · 固定起步权重=原主训最新完整 checkpoint(23:19 写出, 预检 464 张量全匹配), 只读引用不复制
-  init_from_strict: true  # 张量名/形状不齐即报错, 禁止静默回退
-  resume_mode: none  # 新跑 step=0 起: 优化器与 LR warmup 全新重置, 不读本分支任何 checkpoint
-  resume_optimizer: false  # state 不存在, 优化器为全新初始化
+  resume_mode: state  # 从本项目最新完整 DeepSpeed state 续训
+  resume_optimizer: true
   resume_lr_scheduler: true
 
 logging:

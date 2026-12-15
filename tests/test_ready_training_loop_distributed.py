@@ -157,7 +157,7 @@ class InspectMonitor:
 
 def namespace(rank):
     names={'_safe_log','_data_error_category','next_training_batch','sample_loss_scale','set_lr','sampler_signature',
-           'atomic_write','save_torch_weights','save_pure_weights','_read_checkpoint_metadata',
+           'atomic_write','save_torch_weights','save_pure_weights','save_training_snapshot','_read_checkpoint_metadata',
            '_semantic_metadata','restore_data_cursor','checkpoint_distributed'}
     ns=dict(torch=torch,dist=dist,time=time,logging=logging,Path=Path,json=json,re=re,
         os=os,uuid=uuid,hashlib=hashlib,math=math,validation_context=validation_context,nullcontext=nullcontext,_dist_rank=lambda:rank)
@@ -188,8 +188,8 @@ def main():
                           'sigma':{'enabled':True,'every_n_steps':2,'tensor_every_n_steps':1}}}
         monitor=InspectMonitor(cfg,model);payloads=[];valid=[];requested=[];lr_steps=[]
         actual_next,actual_lr=ns['next_training_batch'],ns['set_lr']
-        def tracked_next(data_stream,device,logger,step,micro,pending=None):
-            batch=actual_next(data_stream,device,logger,step,micro,pending)
+        def tracked_next(data_stream,device,logger,step,micro,pending=None,**kwargs):
+            batch=actual_next(data_stream,device,logger,step,micro,pending,**kwargs)
             requested.append((tuple(data_stream.last_request),batch is None))
             if batch is not None:
                 valid.append({'step':step,'tag':tuple(batch[REQUEST_KEY]),'captions':list(batch['captions'])})
@@ -218,7 +218,12 @@ def main():
         lookahead = "--text-lookahead" in sys.argv
         train_stream, encode_stream = Mock(), Mock()
         from collections import deque
-        ns.update(lookahead=None, throughput_window=deque())
+        from optimizations.data_cursor_start import stamp_data_origin
+        from optimizations.data_step_info import DataStepInfo, data_supply_metrics, log_training_step
+        ns.update(ema=None, mix=None, lookahead=None, throughput_window=deque(),
+                  data_step_info=DataStepInfo({}, rank, ns["logger"], stream),
+                  stamp_data_origin=stamp_data_origin, data_supply_metrics=data_supply_metrics,
+                  log_training_step=log_training_step, display_step_panel=None, console_color=False)
         ns["text_stream"] = encode_stream if lookahead else None
         original_rand=torch.rand
         def fixed_sigma(*shape,**kwargs):
