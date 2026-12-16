@@ -939,12 +939,14 @@ def load_weight_candidates(engine, directory=None, explicit_file=None):
     return None, None, None
 
 
-def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=None):
+def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=None, *, strict_resume=False):
     """Directory/auto resumes fall back together; an explicit weight file fails strictly."""
     source = Path(checkpoint_path).expanduser() if checkpoint_path else output_dir / "checkpoints" / "weights"
     explicit_file = source if checkpoint_path and not source.is_dir() else None
     target, state, metadata = load_weight_candidates(engine, directory=source, explicit_file=explicit_file)
     if target is None:
+        if strict_resume:
+            raise FileNotFoundError(f"state 恢复失败且没有纯权重，拒绝从零开始: {source}")
         if fallback_path is not None and checkpoint_path is None:
             return load_pure_weights(engine, output_dir, checkpoint_path=fallback_path)
         if checkpoint_path:
@@ -960,7 +962,20 @@ def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=No
         logging.getLogger("giga_exp").warning("旧权重未保存 samples_seen; 样本计数从本次恢复起重新累计")
     semantic = metadata.get("giga_semantic_metadata")
     _warn_semantic_mismatch(engine.module, semantic, str(target))
-    if hasattr(engine, "load_full_weights"):
+    if strict_resume:
+        error = None
+        try:
+            if step <= 0 or int(metadata.get("step", step)) != step:
+                raise ValueError(f"纯权重 step 无效或与元数据不一致: {target}")
+            engine.module.load_state_dict(state, strict=True)
+            engine.optimizer.refresh_fp32_params()
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        reason = _resume_error(error)
+        if reason:
+            raise RuntimeError(f"纯权重加载失败，拒绝继续训练: {target} ({reason})")
+        matched, missing, unexpected = len(state), 0, 0
+    elif hasattr(engine, "load_full_weights"):
         matched, missing, unexpected = engine.load_full_weights(state)
     else:
         matched, missing, unexpected = load_compatible_state_dict(engine.module, state, semantic)
@@ -968,6 +983,93 @@ def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=No
     if _dist_rank() == 0:
         logging.getLogger("giga_exp").info("兼容恢复权重: %s, matched=%d, reinitialized=%d, ignored=%d", target, matched, missing, unexpected)
     return step
+
+
+def _state_plan(checkpoint_dir, zero2, world):
+    """Shared storage. Only rank 0 scans the ZeRO-2 DP shards."""
+    tag = latest_state_tag(checkpoint_dir)
+    if tag is None:
+        raise FileNotFoundError(f"没有 state checkpoint: {checkpoint_dir}")
+    if zero2:
+        shards = set()
+        for path in (checkpoint_dir / tag).glob("*zero_pp_rank_*_mp_rank_00_optim_states.pt"):
+            match = re.fullmatch(r"(?:bf16_)?zero_pp_rank_(\d+)_mp_rank_00_optim_states.pt", path.name)
+            if match and path.stat().st_size:
+                shards.add(int(match[1]))
+        if shards != set(range(world)):
+            raise ValueError(f"{tag} ZeRO-2 optimizer 分片数={len(shards)}, 当前 world_size={world}, "
+                             "卡数不匹配或分片不完整")
+    return tag, _ckpt_dir_size_gib(checkpoint_dir / tag)
+
+
+def _resume_error(error):
+    """All ranks choose the same path before any EMA or weights collective."""
+    if not checkpoint_distributed():
+        return error
+    errors = [None] * dist.get_world_size()
+    dist.all_gather_object(errors, error)
+    return next((f"rank {i}: {msg}" for i, msg in enumerate(errors) if msg), None)
+
+
+def _resume_deepspeed(build_engine, output_dir, ema_options, logger):
+    """Try full state first. A failed load may already have mutated ZeRO and LR state."""
+    import gc
+
+    rank, world = dist.get_rank(), dist.get_world_size()
+    directory = output_dir / "checkpoints" / "state"
+    bundle = build_engine()
+    engine = bundle[0]
+    plan = [None, None, None]
+    if rank == 0:
+        try:
+            zero2 = engine.zero_optimization_stage() == 2 and not engine.load_universal_checkpoint()
+            plan[:2] = _state_plan(directory, zero2, world)
+        except Exception as exc:
+            plan[2] = f"{type(exc).__name__}: {exc}"
+    dist.broadcast_object_list(plan, src=0)
+    tag, size, reason = plan
+    use_ema = ema_options.get("enabled", False)
+    if use_ema:
+        from optimizations.zero2_ema import Zero2EMA
+
+    if tag is not None:
+        error = ema = None
+        try:
+            hint = f"(checkpoint ≈{size:.0f} GiB, {world} rank 并行恢复，可能需 10~20 分钟)"
+            with _loud_phase(rank, logger, f"🔄 恢复 DeepSpeed checkpoint {tag} (含 optimizer)", hint=hint):
+                _, client = load_training_checkpoint(engine, directory, tag)
+                step = int(client.get("step", tag.removeprefix("step-")))
+                if step != int(tag.removeprefix("step-")):
+                    raise ValueError(f"{tag} 与保存的 step={step} 不一致")
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        reason = _resume_error(error)
+        if not reason and use_ema:
+            try:
+                ema = Zero2EMA.create(engine, ema_options, step, directory / tag, client.get("zero2_ema"))
+            except Exception as exc:
+                error = f"EMA {type(exc).__name__}: {exc}"
+            reason = _resume_error(error)
+        if not reason:
+            logger.info("🔁 已恢复完整 DeepSpeed checkpoint %s (含 optimizer), 从 step=%d 继续训练", tag, step)
+            return bundle, step, ema
+
+    logger.warning("STATE_FALLBACK 完整 state 恢复失败 (%s)，尝试本项目 checkpoints/weights 纯权重", reason)
+    if tag is not None:
+        # Discard every reference to the attempted engine, including optimizer wrappers.
+        engine.destroy()
+        del bundle, engine, ema
+        gc.collect()
+        bundle = build_engine()
+        engine = bundle[0]
+    with _loud_phase(rank, logger, "🔄 降级为纯权重恢复"):
+        # An absent snapshot must never silently turn a resume into a new run.
+        step = load_pure_weights(engine, output_dir, strict_resume=True)
+    ema = Zero2EMA.create(engine, ema_options, step) if use_ema else None
+    logger.warning("STATE_FALLBACK 已降级为纯权重恢复 step=%d，optimizer 已重置，LR 按恢复步数重算，"
+                   "%s；数据游标不兼容时按配置处理，按步估算可能重复或遗漏样本",
+                   step, "EMA 从当前模型重新初始化" if use_ema else "EMA 未启用")
+    return bundle, step, ema
 
 
 def load_init_weights(model, init_path, strict=False):
@@ -1452,132 +1554,120 @@ def main(cleanup):
     with _loud_phase(rank, logger, f"🎞️ 加载 VAE ({_load_size_gib(vae_dir):.1f} GiB): {vae_dir}",
                      hint="(单文件 safetensors 读取 + 上卡)", every_s=30):
         vae = AutoencoderKLWan.from_pretrained(dc["pretrained_path"], subfolder=dc.get("subfolder", "vae"), torch_dtype=torch.bfloat16, local_files_only=True).eval().to(device)
-    # model.type 分发 (缺省 giga = GigaExpTransformer): wan5b_ss 为 Wan2.2 5B 单流化结构
-    model = build_diffusion_model(cfg).to(device, dtype=dtype)
-    model.giga_text_encoder_metadata = text_encoder_metadata(tc)
-    if getattr(model, "has_moe", False):
-        # router 要求全 fp32: .to(bf16) 会把 gate 一并降精度, 这里回浮 (权重常驻 fp32)
-        model.cast_router_fp32()
-        if rank == 0:
-            logger.info("MoE router gate 已回浮 fp32 (模型其余参数 bf16)")
-    regional_compile_requested = bool(cfg["training"].get("regional_compile", False))
-    if regional_compile_requested and cfg["training"].get("torch_compile"):
-        raise ValueError("regional_compile and whole-model torch_compile are mutually exclusive")
-    if cfg["training"].get("torch_compile"):
-        # nn.Module.compile 就地编译: 参数名/state_dict 结构不变, 与 DeepSpeed/优化器分组/断点恢复兼容。
-        # 注意: 此处不能写 "import torch._dynamo" —— 函数内 import torch.* 会把 torch 绑定为 main 的局部变量,
-        # 导致更早执行的 torch.device(...) 抛 UnboundLocalError; from-import 只绑定 dynamo_config, 无此问题。
-        from torch._dynamo import config as dynamo_config
-        dynamo_config.cache_size_limit = 64  # text 长度动态变化, 放宽 guard 缓存避免反复重编译
-        # 输入所有维度默认按 dynamic 编译, 从源头消除"新 shape → 中途重编译"风暴:
-        # 单 rank 重编译时其余 rank 会在梯度 allreduce 上干等数分钟, 表现为整卡集体假死。
-        dynamo_config.assume_static_by_default = False
-        # 关闭 duck shaping (2026-11-19 48卡实测): 首次编译 H==W 时 dynamo 把两个空间维合并
-        # 成同一符号并加 x.size()[3]==x.size()[4] 守卫, 换矩形桶 (512x384/384x512/256x192 等)
-        # 即守卫失败整图重编译。关闭后 H/W 始终独立符号, 桶间零重编译。
-        from torch.fx.experimental import _config as fx_config
-        fx_config.use_duck_shape = False
-        model.compile(dynamic=True)
-        if rank == 0:
-            _blue_print("⚡ torch.compile 已启用 (dynamic=True): 前几步为编译 warmup, step 耗时会先长后短, 属正常现象")
-            logging.getLogger("giga_exp").info("torch.compile enabled (dynamic=True), first steps are compile warmup")
     latents_mean, latents_std_inv = wan_latent_stats(vae, device)
     for parameter in (*text_encoder.parameters(), *vae.parameters()):
         parameter.requires_grad_(False)
 
-    # 初始化基底先于 optimizer 创建；若存在本分支 checkpoint，后面的恢复会覆盖基底。
     init_from = cfg["training"].get("init_from")
-    if init_from:
-        with _loud_phase(rank, logger, f"🎓 加载初始化权重 ({_load_size_gib(init_from):.1f} GiB): {init_from}",
-                         hint="(纯权重 safetensors 读取, 软链接会解析到真实 checkpoint)", every_s=30):
-            resolved = load_init_weights(model, init_from, strict=bool(cfg["training"].get("init_from_strict", False)))
-        if rank == 0:
-            logger.info("🎓 SFT 初始化: 从 %s 加载纯权重 (step 从 0 开始)", resolved)
+    regional_compile_requested = bool(cfg["training"].get("regional_compile", False))
 
-    if selected_backend == "deepspeed":
-        client_optimizer = build_optimizer(model, cfg["training"])
-        ds_config_path = Path(cfg["distributed"]["config"])
-        if not ds_config_path.is_absolute():
-            ds_config_path = ROOT / ds_config_path
-        ds_config = json.loads(ds_config_path.read_text())
-        ds_config["train_micro_batch_size_per_gpu"] = int(cfg["training"]["batch_size_per_device"])
-        ds_config["gradient_accumulation_steps"] = int(cfg["training"].get("gradient_accumulation_steps", 1))
-        ds_config["train_batch_size"] = ds_config["train_micro_batch_size_per_gpu"] * ds_config["gradient_accumulation_steps"] * dist.get_world_size()
-        with _loud_phase(rank, logger, f"⚙️ DeepSpeed 引擎初始化 (world_size={dist.get_world_size()}, ZeRO 权重分片)",
-                         hint="(静默数分钟属正常)"):
-            engine, ds_optimizer, _, _ = deepspeed.initialize(
-                model=model, model_parameters=model.parameters(), optimizer=client_optimizer,
-                config=ds_config,
-            )
-    else:
-        engine = FSDP2Engine(model, cfg, dtype)
-        client_optimizer = ds_optimizer = engine.optimizer
-        ds_config = {"gradient_clipping": engine.gradient_clipping}
-    logger.info("training backend=%s world_size=%d", selected_backend, dist.get_world_size())
-    # 断点恢复策略 (2026-11-15 起默认反转):
-    #   auto (默认) → 纯权重快照 (checkpoints/weights 最高 step): 秒级加载, 与保存时的
-    #     world size 无关 (64 卡存的可被 48/32 卡续训), optimizer 重置 (step 保留)。
-    #     完整 ZeRO state 跨卡数恢复既慢 (10~20 分钟) 又绑死 world size, 不再默认触发。
-    #   state → 显式要求完整 DeepSpeed state (含 optimizer), 仅在与保存时相同 world size 下使用。
-    #   文件/目录路径 → 指定纯权重恢复。
+    def build_engine():
+        # model.type 分发 (缺省 giga = GigaExpTransformer): wan5b_ss 为 Wan2.2 5B 单流化结构
+        model = build_diffusion_model(cfg).to(device, dtype=dtype)
+        model.giga_text_encoder_metadata = text_encoder_metadata(tc)
+        if getattr(model, "has_moe", False):
+            # router 要求全 fp32: .to(bf16) 会把 gate 一并降精度, 这里回浮 (权重常驻 fp32)
+            model.cast_router_fp32()
+            if rank == 0:
+                logger.info("MoE router gate 已回浮 fp32 (模型其余参数 bf16)")
+        if regional_compile_requested and cfg["training"].get("torch_compile"):
+            raise ValueError("regional_compile and whole-model torch_compile are mutually exclusive")
+        if cfg["training"].get("torch_compile"):
+            # nn.Module.compile 就地编译: 参数名/state_dict 结构不变, 与 DeepSpeed/优化器分组/断点恢复兼容。
+            # 注意: 此处不能写 "import torch._dynamo" —— 函数内 import torch.* 会把 torch 绑定为 main 的局部变量,
+            # 导致更早执行的 torch.device(...) 抛 UnboundLocalError; from-import 只绑定 dynamo_config, 无此问题。
+            from torch._dynamo import config as dynamo_config
+            dynamo_config.cache_size_limit = 64  # text 长度动态变化, 放宽 guard 缓存避免反复重编译
+            # 输入所有维度默认按 dynamic 编译, 从源头消除"新 shape → 中途重编译"风暴:
+            # 单 rank 重编译时其余 rank 会在梯度 allreduce 上干等数分钟, 表现为整卡集体假死。
+            dynamo_config.assume_static_by_default = False
+            # 关闭 duck shaping (2026-11-19 48卡实测): 首次编译 H==W 时 dynamo 把两个空间维合并
+            # 成同一符号并加 x.size()[3]==x.size()[4] 守卫, 换矩形桶 (512x384/384x512/256x192 等)
+            # 即守卫失败整图重编译。关闭后 H/W 始终独立符号, 桶间零重编译。
+            from torch.fx.experimental import _config as fx_config
+            fx_config.use_duck_shape = False
+            model.compile(dynamic=True)
+            if rank == 0:
+                _blue_print("⚡ torch.compile 已启用 (dynamic=True): 前几步为编译 warmup, step 耗时会先长后短, 属正常现象")
+                logging.getLogger("giga_exp").info("torch.compile enabled (dynamic=True), first steps are compile warmup")
+        # 初始化基底先于 optimizer 创建；若存在本分支 checkpoint，后面的恢复会覆盖基底。
+        if init_from:
+            with _loud_phase(rank, logger, f"🎓 加载初始化权重 ({_load_size_gib(init_from):.1f} GiB): {init_from}",
+                             hint="(纯权重 safetensors 读取, 软链接会解析到真实 checkpoint)", every_s=30):
+                resolved = load_init_weights(model, init_from, strict=bool(cfg["training"].get("init_from_strict", False)))
+            if rank == 0:
+                logger.info("🎓 SFT 初始化: 从 %s 加载纯权重 (step 从 0 开始)", resolved)
+
+        if selected_backend == "deepspeed":
+            client_optimizer = build_optimizer(model, cfg["training"])
+            ds_config_path = Path(cfg["distributed"]["config"])
+            if not ds_config_path.is_absolute():
+                ds_config_path = ROOT / ds_config_path
+            ds_config = json.loads(ds_config_path.read_text())
+            ds_config["train_micro_batch_size_per_gpu"] = int(cfg["training"]["batch_size_per_device"])
+            ds_config["gradient_accumulation_steps"] = int(cfg["training"].get("gradient_accumulation_steps", 1))
+            ds_config["train_batch_size"] = ds_config["train_micro_batch_size_per_gpu"] * ds_config["gradient_accumulation_steps"] * dist.get_world_size()
+            with _loud_phase(rank, logger, f"⚙️ DeepSpeed 引擎初始化 (world_size={dist.get_world_size()}, ZeRO 权重分片)",
+                             hint="(静默数分钟属正常)"):
+                engine, ds_optimizer, _, _ = deepspeed.initialize(
+                    model=model, model_parameters=model.parameters(), optimizer=client_optimizer,
+                    config=ds_config,
+                )
+        else:
+            engine = FSDP2Engine(model, cfg, dtype)
+            client_optimizer = ds_optimizer = engine.optimizer
+            ds_config = {"gradient_clipping": engine.gradient_clipping}
+        logger.info("training backend=%s world_size=%d", selected_backend, dist.get_world_size())
+        return engine, client_optimizer, ds_optimizer, ds_config
+
+    # state 优先完整续训，DeepSpeed 不兼容时回退到本项目纯权重。FSDP2 保持严格恢复。
     resume_mode = str(cfg["training"].get("resume_mode", "auto"))
     step = 0
-    ema_spec = ema_dir = None
-    if resume_mode == "state":
-        resume_tag = latest_state_tag(checkpoint_dir)
-        if resume_tag is None:
-            raise FileNotFoundError(f"resume_mode=state 但没有可用的 state checkpoint: {checkpoint_dir}")
-        size_gib = _ckpt_dir_size_gib(checkpoint_dir / resume_tag)
-        hint = (f"(checkpoint 目录 ≈{size_gib:.0f} GiB, {dist.get_world_size()} rank 并行读取分片, "
-                "并发恢复时可达 10~20 分钟, 静默期间每分钟播报一次进度)")
-        try:
-            with _loud_phase(rank, logger, f"🔄 恢复 DeepSpeed checkpoint {resume_tag} (含 optimizer)", hint=hint):
-                load_path, client_state = load_training_checkpoint(engine, checkpoint_dir, resume_tag)
-                step = int(client_state.get("step", int(resume_tag.removeprefix("step-"))))
-            ema_spec = client_state.get("zero2_ema")
-            ema_dir = checkpoint_dir / resume_tag
-            if rank == 0:
-                _blue_print(f"🔁 checkpoint {resume_tag} 恢复完成: 从 step={step} 继续训练")
-            logger.info("🔁 已恢复完整 DeepSpeed checkpoint %s (含 optimizer), 从 step=%d 继续训练", resume_tag, step)
-        except Exception as exc:
-            if selected_backend != "deepspeed" or ema_options.get("enabled", False):
-                raise  # Exact EMA or FSDP resume cannot silently reset optimizer state.
-            with _loud_phase(rank, logger, "🔄 完整恢复失败, 降级为纯权重恢复"):
-                step = load_pure_weights(engine, output_dir)
-            if rank == 0:
-                _blue_print(f"⚠️ 完整 checkpoint 恢复失败, 已降级为纯权重恢复: step={step} (optimizer 状态已重置)")
-            logger.warning("⚠️ 完整 checkpoint 恢复失败 (%s), 降级为纯权重恢复: step=%d (optimizer 状态已重置)", exc, step)
-        dist.barrier()
-    elif resume_mode == "auto":
-        with _loud_phase(rank, logger, "🔄 扫描并恢复纯权重快照"):
-            step = load_pure_weights(engine, output_dir, fallback_path=cfg["training"].get("initial_resume_from"))
-        if rank == 0:
-            if step:
-                _blue_print(f"🔁 已恢复纯权重: 从 step={step} 继续训练 (optimizer 状态已重置)")
-                logger.info("🔁 已恢复纯权重，从 step=%d 继续训练 (optimizer 状态已重置)", step)
-            else:
-                if init_from:
-                    message = f"🎓 已继承 {init_from} 的模型权重；新分支 step=0，优化器和 warmup 重新开始"
-                else:
-                    message = "🆕 未发现 checkpoint, 从 step=0 开始训练"
-                _blue_print(message)
-                logger.info(message)
-    elif resume_mode not in {"none", "false", "off"}:
-        with _loud_phase(rank, logger, f"🔄 从指定路径恢复纯权重 {resume_mode}"):
-            step = load_pure_weights(engine, output_dir, resume_mode)
-        if rank == 0:
-            _blue_print(f"🔁 已从指定纯权重 {resume_mode} 恢复: 从 step={step} 继续训练 (optimizer 状态已重置)")
-            logger.info("🔁 已从指定纯权重恢复: %s, 从 step=%d 继续训练 (optimizer 状态已重置)", resume_mode, step)
+    if resume_mode == "state" and selected_backend == "deepspeed":
+        bundle, step, ema = _resume_deepspeed(build_engine, output_dir, ema_options, logger)
+        engine, client_optimizer, ds_optimizer, ds_config = bundle
         dist.barrier()
     else:
-        if rank == 0:
-            _blue_print("🆕 resume_mode=none: 从 step=0 开始训练")
-            logger.info("🆕 resume_mode=none, 从 step=0 开始训练")
+        engine, client_optimizer, ds_optimizer, ds_config = build_engine()
+        if resume_mode == "state":
+            resume_tag = latest_state_tag(checkpoint_dir)
+            if resume_tag is None:
+                raise FileNotFoundError(f"resume_mode=state 但没有可用的 state checkpoint: {checkpoint_dir}")
+            with _loud_phase(rank, logger, f"🔄 恢复 FSDP2 checkpoint {resume_tag} (含 optimizer)"):
+                _, client_state = load_training_checkpoint(engine, checkpoint_dir, resume_tag)
+                step = int(client_state.get("step", resume_tag.removeprefix("step-")))
+            logger.info("已恢复完整 FSDP2 checkpoint %s (含 optimizer), 从 step=%d 继续训练", resume_tag, step)
+            dist.barrier()
+        elif resume_mode == "auto":
+            with _loud_phase(rank, logger, "🔄 扫描并恢复纯权重快照"):
+                step = load_pure_weights(engine, output_dir, fallback_path=cfg["training"].get("initial_resume_from"))
+            if rank == 0:
+                if step:
+                    _blue_print(f"🔁 已恢复纯权重: 从 step={step} 继续训练 (optimizer 状态已重置)")
+                    logger.info("🔁 已恢复纯权重，从 step=%d 继续训练 (optimizer 状态已重置)", step)
+                else:
+                    if init_from:
+                        message = f"🎓 已继承 {init_from} 的模型权重；新分支 step=0，优化器和 warmup 重新开始"
+                    else:
+                        message = "🆕 未发现 checkpoint, 从 step=0 开始训练"
+                    _blue_print(message)
+                    logger.info(message)
+        elif resume_mode not in {"none", "false", "off"}:
+            with _loud_phase(rank, logger, f"🔄 从指定路径恢复纯权重 {resume_mode}"):
+                step = load_pure_weights(engine, output_dir, resume_mode)
+            if rank == 0:
+                _blue_print(f"🔁 已从指定纯权重 {resume_mode} 恢复: 从 step={step} 继续训练 (optimizer 状态已重置)")
+                logger.info("🔁 已从指定纯权重恢复: %s, 从 step=%d 继续训练 (optimizer 状态已重置)", resume_mode, step)
+            dist.barrier()
+        else:
+            if rank == 0:
+                _blue_print("🆕 resume_mode=none: 从 step=0 开始训练")
+                logger.info("🆕 resume_mode=none, 从 step=0 开始训练")
 
-    ema = None
-    if ema_options.get("enabled", False):
-        from optimizations.zero2_ema import Zero2EMA
-        ema = Zero2EMA.create(engine, ema_options, step, ema_dir, ema_spec)
+        ema = None
+        if ema_options.get("enabled", False):
+            from optimizations.zero2_ema import Zero2EMA
+            ema = Zero2EMA.create(engine, ema_options, step)
 
     with _loud_phase(rank, logger, "📦 数据集索引加载",
                      hint="(mmap 列式索引: rank0 构建/加载, 其余 rank 只读映射共享; 首次构建约数分钟, 命中缓存秒级)"):
