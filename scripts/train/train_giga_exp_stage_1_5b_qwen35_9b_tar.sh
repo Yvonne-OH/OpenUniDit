@@ -37,7 +37,7 @@ MASTER_ADDR=${MASTER_ADDR:-127.0.0.1}
 port=${MASTER_PORT:-29545}
 
 # CPU preflight also works on a login node. Ignore platform banners when reading output_dir.
-output=$("$PYTHON_EXEC" - "$config" <<'PY' | grep '^/'
+preflight=$("$PYTHON_EXEC" - "$config" <<'PY' | grep -E '^/|^connections='
 import json
 import sys
 from pathlib import Path
@@ -93,9 +93,20 @@ else:
     local_cache.mkdir(parents=True, exist_ok=True)
     print(f"Mutable dataset index: load/build in {local_cache}", file=sys.stderr)
 out.mkdir(parents=True, exist_ok=True)
+connections = cfg.get("distributed", {}).get("cuda_device_max_connections")
+if connections is not None:
+    if type(connections) is not int or not 1 <= connections <= 32:
+        raise ValueError("cuda_device_max_connections must be an integer in [1, 32]")
+    print(f"connections={connections}")
 print(out)
 PY
 )
+output=$(printf '%s\n' "$preflight" | grep '^/' | tail -1)
+# Set before torchrun starts workers, including when the platform exports 1.
+if [[ "$preflight" == *connections=* ]]; then
+  export CUDA_DEVICE_MAX_CONNECTIONS=$(printf '%s\n' "$preflight" | sed -n 's/^connections=//p')
+  echo "CUDA_DEVICE_MAX_CONNECTIONS=$CUDA_DEVICE_MAX_CONNECTIONS"
+fi
 if [[ "${GIGA_CHECK_ONLY:-0}" == 1 ]]; then
   echo "9B encoder, checkpoint and index cache configuration validated: $output"
   exit 0

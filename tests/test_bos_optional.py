@@ -233,7 +233,7 @@ class Tests(unittest.TestCase):
             except DataQuotaExhausted:
                 stream.quota_exhausted=True;batch=None
             return batch,(stream.epoch,stream.batch_offset),0.,0.
-        scope=dict(window=[],grad_accum=2,lookahead=None,prepared_text=None,pending_batch=None,
+        scope=dict(window=[],grad_accum=2,lookahead=None,prepared_text=None,pending_batch=None,mix=None,
                    fetch_microbatch=fetch,data_wait_seconds=0.,data_wait_max=0.,data_read_seconds=0.,
                    data_read_max=0.,data_requests=0,skipped_this_update=0,consecutive_batch_skips=0,
                    max_consecutive_batch_skips=10,local_samples=0,data_stream=stream,client_optimizer=None,

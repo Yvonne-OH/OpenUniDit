@@ -452,10 +452,12 @@ def build_deepspeed_config(cfg, world_size):
     overrides = cfg["distributed"].get("zero_optimization")
     if overrides:
         ds_config["zero_optimization"].update(overrides)
+    if "prescale_gradients" in cfg["distributed"]:
+        ds_config["prescale_gradients"] = cfg["distributed"]["prescale_gradients"]
     return ds_config
 
 
-def order_microbatches(window, lookahead_text, tokenize, prepare):
+def order_microbatches(window, lookahead_text, tokenize, prepare=None):
     """Keep each batch, cursor, CFG decision and random draws together within one update."""
     from types import SimpleNamespace
 
@@ -467,8 +469,27 @@ def order_microbatches(window, lookahead_text, tokenize, prepare):
         h, w = batch["pixel_values"].shape[-2:]
         # Do the frozen VAE sampling, sigma and noise draws in original data order.
         plan.append(SimpleNamespace(cost=h * w // 256 + length, batch=batch, cursor=cursor,
-                                    tokens=tokens, cached=cached, inputs=prepare(batch)))
+                                    tokens=tokens, cached=cached, source_index=index,
+                                    inputs=prepare(batch) if prepare is not None else None))
     return sorted(plan, key=lambda item: item.cost)
+
+
+def prefetch_microbatches(fetch, grad_accum, precise, tokenize):
+    """Keep raw requests for admission and stage only the next update's CPU work."""
+    from collections import deque
+
+    requests = deque()
+    for slot in range(grad_accum if precise else 1):
+        # The first slot detects global exhaustion, later slots allow BOS padding.
+        request = fetch(slot if precise else grad_accum)
+        requests.append(request)
+        if request[0] is None:
+            # Let admission process this skip and refill before sorting.
+            return requests, None, None
+    if not precise:
+        return requests, None, requests[0][:2]
+    plan = order_microbatches([r[:2] for r in requests], None, tokenize)
+    return requests, plan, (plan[0].batch, plan[0].cursor)
 
 
 def sample_loss_scale(local_samples, grad_accum, device):
@@ -1547,6 +1568,12 @@ def main(cleanup):
     ema_options = cfg.get("ema", {})
     if ema_options.get("enabled", False) and selected_backend != "deepspeed":
         raise ValueError("ema.enabled requires DeepSpeed ZeRO-2")
+    # Direct torchrun invocations may bypass the shell preflight.
+    connections = cfg["distributed"].get("cuda_device_max_connections")
+    if connections is not None:
+        if type(connections) is not int or not 1 <= connections <= 32:
+            raise ValueError("cuda_device_max_connections must be an integer in [1, 32]")
+        os.environ["CUDA_DEVICE_MAX_CONNECTIONS"] = str(connections)
     torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", 0)))
     if selected_backend == "deepspeed":
         import deepspeed
@@ -1647,7 +1674,10 @@ def main(cleanup):
             engine = FSDP2Engine(model, cfg, dtype)
             client_optimizer = ds_optimizer = engine.optimizer
             ds_config = {"gradient_clipping": engine.gradient_clipping}
-        logger.info("training backend=%s world_size=%d", selected_backend, dist.get_world_size())
+        logger.info("training backend=%s world_size=%d CUDA_DEVICE_MAX_CONNECTIONS=%s "
+                    "reduce_scatter=%s postscale_gradients=%s", selected_backend, dist.get_world_size(),
+                    os.environ.get("CUDA_DEVICE_MAX_CONNECTIONS"), getattr(ds_optimizer, "reduce_scatter", None),
+                    getattr(ds_optimizer, "postscale_gradients", None))
         return engine, client_optimizer, ds_optimizer, ds_config
 
     # state 优先完整续训，DeepSpeed 不兼容时回退到本项目纯权重。FSDP2 保持严格恢复。
@@ -2018,7 +2048,8 @@ def main(cleanup):
         cpu_dropout = cfg["training"].get("cpu_cfg_dropout", False)
         if cpu_dropout or not cfg["training"].get("cfg_dropout", 0.0):
             text_stream = torch.cuda.Stream(device=device)
-            logger.info("Text encoder lookahead enabled (grad_accum=%d, 预取跨 step 边界)", grad_accum)
+            logger.info("Text encoder lookahead enabled (grad_accum=%d, prefetch_sorted_first=%s)",
+                        grad_accum, cfg["training"].get("prefetch_sorted_first", False))
         else:
             logger.info("Text encoder running serially (CUDA CFG dropout)")
 
@@ -2027,7 +2058,7 @@ def main(cleanup):
     if rank == 0 and not data_step_info.enabled:
         progress = tqdm(total=max_steps, initial=step, dynamic_ncols=True, desc="🚂 stage_1")
     throughput_window = collections.deque()  # (时刻, 累计样本), 60s 滑动窗口算 samples/s
-    lookahead = None  # 跨 step 预取缓存: ((batch, fetch_s, read_s), prepared_text), step 边界保持
+    lookahead = None  # (requests in arrival order, encoded text, optional sorted CPU plan)
     gc_policy.start(step, rank, logger, device)
     while step < max_steps and not getattr(data_stream, "quota_exhausted", False):
         next_step = step + 1
@@ -2048,7 +2079,10 @@ def main(cleanup):
         lr_now = set_lr(client_optimizer, ds_optimizer, next_step, cfg["training"])
         if getattr(engine.module, "has_moe", False):
             engine.module.set_moe_routing_step(next_step)
+        # Keep validation/checkpoint boundaries free of staged CPU windows.
+        checkpoint_due = next_step % cfg["training"].get("checkpointing_steps", 1000) == 0
         # Admit the entire CPU window before preparing any training draws.
+        staged = None
         window = []
         prepared_text = None
         local_samples = 0
@@ -2072,8 +2106,10 @@ def main(cleanup):
             elif lookahead is None:
                 request = fetch_microbatch(len(window), pending_batch)
             else:
-                request, prepared_text = lookahead
-                lookahead = None
+                requests, prepared_text, staged = lookahead
+                request = requests.popleft()
+                if not requests:
+                    lookahead = None
             batch, cursor, fetch_seconds, read_seconds = request
             data_wait_seconds += fetch_seconds
             data_wait_max = max(data_wait_max, fetch_seconds)
@@ -2131,7 +2167,16 @@ def main(cleanup):
         if cfg["training"].get("sort_microbatches_by_cost", False):
             if mix is not None or text_stream is None:
                 raise ValueError("Microbatch sorting requires text lookahead and an unmixed training stream")
-            plan = order_microbatches(window, prepared_text, tokenize_captions, prepare_microbatch)
+            if staged is None:
+                plan = order_microbatches(window, prepared_text, tokenize_captions, prepare_microbatch)
+            else:
+                # Only tokenization ran early. Draw VAE/sigma/noise in delivery order.
+                plan = staged
+                staged = None
+                for entry in sorted(plan, key=lambda item: item.source_index):
+                    entry.inputs = prepare_microbatch(entry.batch)
+                plan[0].cached = prepared_text
+                del entry
             window = [(entry.batch, entry.cursor) for entry in plan]
             if prepared_text is not None and plan[0].cached is None:
                 # The displaced lookahead and the new first encode share Qwen graph buffers.
@@ -2158,14 +2203,17 @@ def main(cleanup):
             if plan is None:
                 sigma, noise = diffusion_draws(latents)
             xt = (1 - sigma[:, None, None, None, None]) * latents + sigma[:, None, None, None, None] * noise
-            next_request = None
+            next_requests = None
+            next_plan = None
             next_input = None
             if text_stream is not None:
                 if micro_idx + 1 < grad_accum:
                     next_input = window[micro_idx + 1]
                 elif next_step < max_steps and not validation_due:
-                    next_request = fetch_microbatch(grad_accum)
-                    next_input = next_request[:2]
+                    precise = plan is not None and cfg["training"].get("prefetch_sorted_first", False)
+                    if not precise or not checkpoint_due:
+                        next_requests, next_plan, next_input = prefetch_microbatches(
+                            fetch_microbatch, grad_accum, precise, tokenize_captions)
                 if next_input is not None:
                     text_stream.wait_stream(torch.cuda.current_stream(device))
             with monitor.phase("dit_forward"), data_step_info.phase("dit_forward"):
@@ -2184,15 +2232,17 @@ def main(cleanup):
             if next_input is not None and next_input[0] is not None:
                 next_batch, next_cursor = next_input
                 # A cross-update lookahead may now belong to a later slot. Use it exactly once.
-                upcoming = plan[micro_idx + 1] if plan and next_request is None else None
+                upcoming = next_plan[0] if next_plan else None
+                if plan and next_requests is None:
+                    upcoming = plan[micro_idx + 1]
                 if upcoming and upcoming.cached is not None:
                     prepared_text = upcoming.cached
                 else:
                     with torch.cuda.stream(text_stream):
                         prepared_text = encode_captions(next_batch["captions"], next_cursor,
                                                         upcoming.tokens if upcoming else None)
-            if next_request is not None:
-                lookahead = next_request, prepared_text
+            if next_requests is not None:
+                lookahead = next_requests, prepared_text, next_plan
             with monitor.phase("backward"), data_step_info.phase("backward"):
                 engine.backward(loss)
             # Gather on all ranks, only at the sampled accumulation boundary.
@@ -2380,10 +2430,9 @@ def main(cleanup):
                 from optimizations.validation_preview import log_validation_preview
 
                 log_validation_preview(output_dir / "validation" / f"step-{step:08d}", logger)
-        if step % cfg["training"].get("checkpointing_steps", 1000) == 0 or step == max_steps:
-            # 跨 step 预取可能持有一个已出队但未消费的 batch; checkpoint 游标必须把它记回去,
-            # 否则恢复后该 batch 会被永久跳过 (数据整体前移一格)。
-            unconsumed = [lookahead[0][0]] if lookahead is not None and lookahead[0][0] is not None else []
+        if checkpoint_due or step == max_steps:
+            # Rewind all delivered but unconsumed batches when saving the cursor.
+            unconsumed = [r[0] for r in lookahead[0] if r[0] is not None] if lookahead else []
             if cfg["training"].get("ready_data_pipeline", False):
                 from optimizations.ready_data_stream import gather_data_state
                 if tar_usage is not None:
@@ -2407,7 +2456,7 @@ def main(cleanup):
         # Save the real completed update and exact remaining quotas. Early end
         # never pretends that unavailable BOS was trained or increments step.
         from optimizations.ready_data_stream import gather_data_state
-        unconsumed = [lookahead[0][0]] if lookahead is not None and lookahead[0][0] is not None else []
+        unconsumed = [r[0] for r in lookahead[0] if r[0] is not None] if lookahead else []
         engine.giga_data_cursor = gather_data_state(data_stream, pending_batch=pending_batch,
                                                     unconsumed_batches=unconsumed)
         if mix:

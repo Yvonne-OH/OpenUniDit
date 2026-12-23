@@ -30,7 +30,7 @@ HELPERS = {"_safe_log", "_data_error_category", "TrainingDataStream", "next_trai
            "atomic_write", "save_torch_weights", "sampler_signature", "restore_data_cursor",
            "checkpoint_distributed", "load_weight_candidates", "fixed_validation_plan",
            "run_fixed_validation", "run_next_batch_validation", "wan_latent_stats",
-           "parse_muon_lr", "MuonAdamW", "build_optimizer", "build_deepspeed_config", "order_microbatches"}
+           "parse_muon_lr", "MuonAdamW", "build_optimizer", "build_deepspeed_config", "order_microbatches", "prefetch_microbatches"}
 
 
 def identity_collate(batch):
@@ -110,6 +110,48 @@ class RuntimeTests(unittest.TestCase):
             torch.testing.assert_close(new.adam.state[parameter]["exp_avg"], old.adam.state[parameter]["exp_avg"])
         new.step()
         self.assertEqual(new.adam.state[model.weight]["step"].item(), 2)
+
+    def test_dense_training_config(self):
+        import yaml
+        ns = helper_namespace()
+        ns["ROOT"] = SOURCE.parents[2]
+        cfg = yaml.safe_load((ns["ROOT"] / "configs/stage_1_5b_qwen35_9b_tar.yaml").read_text())
+        self.assertEqual(cfg["distributed"]["cuda_device_max_connections"], 8)
+        for key in ("cpu_cfg_dropout", "prefetch_text_encoding", "prefetch_sorted_first", "sort_microbatches_by_cost"):
+            self.assertIs(cfg["training"][key], True)
+        for size in (16, 256):
+            ds = ns["build_deepspeed_config"](cfg, size)
+            self.assertEqual(ds["train_batch_size"], 16 * size)
+            self.assertIs(ds["prescale_gradients"], True)
+            zero = ds["zero_optimization"]
+            self.assertEqual(zero["stage"], 2)
+            self.assertIs(zero["reduce_scatter"], False)
+            self.assertIs(zero["overlap_comm"], True)
+            self.assertEqual(zero["reduce_bucket_size"], 256000000)
+
+    def test_prefetch_sorted_first_and_skip(self):
+        prefetch = helper_namespace()["prefetch_microbatches"]
+        def fetch(i):
+            batch = {"captions": [i], "pixel_values": np.empty((1, 3, 1, 16, 16))}
+            return batch, (0, i), .1, .05
+
+        def tokenize(captions, cursor):
+            length = [9, 2, 2, 4][cursor[1]]
+            return SimpleNamespace(attention_mask=torch.ones(1, length)), [False]
+
+        requests, plan, first = prefetch(fetch, 4, True, tokenize)
+        self.assertEqual([r[1][1] for r in requests], [0, 1, 2, 3])
+        self.assertEqual([p.source_index for p in plan], [1, 2, 3, 0])
+        self.assertIs(first[0], requests[1][0])
+        self.assertEqual(first[1], (0, 1))
+        self.assertTrue(all(p.inputs is None for p in plan))
+        for fail_at in (0, 2):
+            requests, plan, first = prefetch(
+                lambda i: (None, (0, i), .1, .05) if i == fail_at else fetch(i), 4, True, self.fail)
+            self.assertEqual(len(requests), fail_at + 1)
+            self.assertIsNone(requests[-1][0])
+            self.assertIsNone(plan)
+            self.assertIsNone(first)
 
     def test_stable_whole_microbatches_preserve_draw_order(self):
         ns = helper_namespace()
@@ -487,7 +529,8 @@ def run_deepspeed_loop():
     loop = next(n for n in main.body if isinstance(n, ast.While))
     with patch.object(torch, "rand", side_effect=lambda *shape, **kw: torch.full(shape, 0.5, **kw)):
         helpers = [node for node in main.body if isinstance(node, ast.FunctionDef)
-                   and node.name in {"fetch_microbatch", "encode_captions"}]
+                   and node.name in {"fetch_microbatch", "encode_captions", "tokenize_captions",
+                                     "encode_pixels", "diffusion_draws", "prepare_microbatch"}]
         from collections import deque
         from optimizations.data_cursor_start import stamp_data_origin
         from optimizations.data_step_info import DataStepInfo, data_supply_metrics, log_training_step

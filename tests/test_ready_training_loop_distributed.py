@@ -160,7 +160,7 @@ class InspectMonitor:
 
 
 def namespace(rank):
-    names={'order_microbatches','_safe_log','_data_error_category','next_training_batch','sample_loss_scale','set_lr','sampler_signature',
+    names={'prefetch_microbatches','order_microbatches','_safe_log','_data_error_category','next_training_batch','sample_loss_scale','set_lr','sampler_signature',
            'atomic_write','save_torch_weights','save_pure_weights','save_training_snapshot','_read_checkpoint_metadata',
            '_semantic_metadata','restore_data_cursor','checkpoint_distributed'}
     ns=dict(torch=torch,dist=dist,time=time,logging=logging,Path=Path,json=json,re=re,
@@ -224,6 +224,9 @@ def main():
         if "--sort" in sys.argv:
             assert lookahead
             cfg["training"]["sort_microbatches_by_cost"] = True
+        if "--precise" in sys.argv:
+            assert "--sort" in sys.argv
+            cfg["training"]["prefetch_sorted_first"] = True
         train_stream, encode_stream = Mock(), Mock()
         from collections import deque
         from optimizations.data_cursor_start import stamp_data_origin
@@ -246,6 +249,12 @@ def main():
             exec(compile(ast.Module(body=[*helpers, loop], type_ignores=[]), str(SOURCE), "exec"), ns)
         if lookahead:
             assert train_stream.wait_stream.call_count >= 4
+        if "--precise" in sys.argv:
+            # Only the first update, checkpoint boundary and any incomplete
+            # lookahead may need a foreground encode in the first slot.
+            assert encode_stream.wait_stream.call_count >= 5
+            assert ns["lookahead"] is None
+            assert all(item["step"] >= 3 for item in valid[4:])
         assert len(tokenizer.prompts) == len(valid)
         order = list(range(len(valid)))
         if "--sort" in sys.argv:
