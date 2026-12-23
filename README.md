@@ -17,6 +17,7 @@
 - [目录结构](#目录结构)
 - [环境准备](#环境准备)
 - [训练](#训练)
+- [训练监控](#训练监控)
 - [推理](#推理)
 - [数据管道](#数据管道)
 - [评测工具](#评测工具)
@@ -358,6 +359,16 @@ python scripts/data/build_index_cache.py --config configs/stage_1.yaml
 | 显式路径 | 强制从指定 `.safetensors` / `.pt` / weights 目录恢复 |
 
 > ⚠️ 优化器结构变更（如从 `muon+adam` 切回纯 `adamw`）时，旧 checkpoint 的 optimizer state 不匹配，会自动降级为纯权重恢复（step 保留、optimizer 状态重置），日志有 ⚠️ 提示，属预期行为。
+
+---
+
+## 训练监控
+
+[监控源码](https://github.com/Yvonne-OH/OpenUniDit/tree/monitor/monitor) 位于 `monitor` 分支。按[部署说明](https://github.com/Yvonne-OH/OpenUniDit/blob/monitor/monitor/README.md) 将 `MONITOR_EXP_ROOT` 设为实验目录的绝对路径，生成快照并启动本地服务后，打开 `/monitor.html`。
+
+- **训练效果**：查看 Loss 平滑趋势，对比不同 step 的固定样本和随机样本验证图。
+- **BOS / PFS 供图**：对比两路供图速度和队列状态。管道中的 MiB/s 来自训练日志，表示逻辑读取速度。
+- **节点网络**：启用集群探针后，按节点网卡字节计数的变化计算实际速率（Gbps），其中也包含其他流量。
 
 ---
 
