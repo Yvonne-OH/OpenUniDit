@@ -1,0 +1,10 @@
+# Only reviewed monitor sources belong in this directory.
+*
+!.gitignore
+!README.md
+!index.html
+!monitor.html
+!update.py
+!start-server.sh
+!watchdog.sh
+!run-tunnel.sh

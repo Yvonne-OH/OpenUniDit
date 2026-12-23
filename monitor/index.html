@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overview · GIGA 控制台</title>
+<style>
+:root{
+  --bg:#f5f5f7;--card:#fff;--line:#e6e6eb;--ink:#1d1d1f;--sub:#6e6e73;
+  --blue:#0071e3;--green:#248a3d;--greenb:#34c759;--orange:#ff9500;
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0b0d;--card:#17171a;--line:#2a2a30;--ink:#f5f5f7;--sub:#a1a1a6;--blue:#409cff;--green:#30d158;}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);-webkit-font-smoothing:antialiased;line-height:1.55}
+a{text-decoration:none;color:inherit}
+.wrap{max-width:1180px;margin:0 auto;padding:48px 24px 64px}
+.eyebrow{font-size:12px;font-weight:600;color:var(--blue);letter-spacing:.6px;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--greenb)}
+h1{font-size:38px;letter-spacing:-1px;margin:10px 0 12px;font-weight:700}
+.lead{color:var(--sub);font-size:16px;max-width:720px;margin:0 0 32px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:26px;display:flex;flex-direction:column;transition:transform .18s ease,box-shadow .18s ease;box-shadow:0 1px 2px rgba(0,0,0,.04)}
+.card:hover{transform:translateY(-2px);box-shadow:0 10px 30px rgba(0,0,0,.08);border-color:var(--blue)}
+.card .tag{font-size:12px;color:var(--sub);font-weight:600}
+.card h2{font-size:23px;margin:8px 0 8px;letter-spacing:-.4px}
+.card p{color:var(--sub);font-size:14px;margin:0 0 18px;flex:1}
+.stats{display:flex;gap:22px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px;margin-bottom:18px}
+.stat .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .l{font-size:11.5px;color:var(--sub)}
+.go{color:var(--blue);font-weight:600;font-size:14px}
+.note{margin-top:28px;font-size:12.5px;color:var(--sub)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="eyebrow"><span class="dot"></span>GIGA · 图像模型训练与数据控制台</div>
+  <h1>Overview</h1>
+  <p class="lead">这里汇总控制台下的子页面入口。当前训练监控已迁移到开发机 PFS 目录，并接入最新的 256 卡主训日志（1223-copy3）。</p>
+
+  <div class="grid">
+    <a class="card" href="monitor.html">
+      <span class="tag">子页面 · 实时更新</span>
+      <h2>训练监控</h2>
+      <p>当前 256 卡主训（1223-copy3，Dense + EMA）的进度、Loss 曲线、吞吐与步时、BOS 供数与队列水位、显存与 GC 采样，以及与历史 Dense 基线的百步对照。</p>
+      <div class="stats">
+        <div class="stat"><div class="v" id="sStep">—</div><div class="l">当前 step</div></div>
+        <div class="stat"><div class="v" id="sTput">—</div><div class="l">吞吐（张/s）</div></div>
+        <div class="stat"><div class="v" id="sBos">—</div><div class="l">BOS 占比</div></div>
+      </div>
+      <span class="go">进入训练监控 →</span>
+    </a>
+
+    <div class="card" style="cursor:default">
+      <span class="tag">旧控制台 · 参考</span>
+      <h2>旧版多页面站点</h2>
+      <p>此前托管在 Trae Sites 的 GIGA Console（首页 / 数据看板 / 训练进度 / 评测等）。其中训练监控页的数据停留在旧批次，仅作历史对照参考。</p>
+      <div class="stats">
+        <div class="stat"><div class="v">4</div><div class="l">历史批次</div></div>
+        <div class="stat"><div class="v">静态</div><div class="l">数据快照</div></div>
+      </div>
+      <a class="go" href="https://37mh5ecbol9l0delzms.traesite.cn/" target="_blank" rel="noopener">打开旧站 ↗</a>
+    </div>
+  </div>
+
+  <p class="note" id="snapTime">数据来源：PFS 训练日志只读重算，每 60 秒自动刷新一次指标。</p>
+</div>
+<script>
+async function load(){
+  try{
+    const r=await fetch('data/metrics.json?t='+Date.now(),{cache:'no-store'});
+    const d=await r.json();
+    document.getElementById('sStep').textContent=d.now.step.toLocaleString();
+    document.getElementById('sTput').textContent=d.cur?d.cur.img_s.toFixed(1):'—';
+    document.getElementById('sBos').textContent=d.cur?d.cur.bos_pct.toFixed(1)+'%':'—';
+    document.getElementById('snapTime').textContent='快照时间 '+d.generated_bjt+' · 日志最新 '+d.now.last_ts_bjt;
+  }catch(e){}
+}
+load();setInterval(load,60000);
+</script>
+</body>
+</html>
