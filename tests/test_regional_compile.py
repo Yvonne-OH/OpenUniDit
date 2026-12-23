@@ -1,4 +1,4 @@
-"""Run CPU regressions, or --gpu for a bounded BF16/FA3 numerical check."""
+"""Run CPU regressions, --gpu for BF16/FA3 or torchrun with --distributed for rank failures."""
 import copy
 import importlib.util
 import json
@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import sys
 import unittest
+import logging
+from unittest.mock import patch
+from torch._dynamo.exc import Unsupported
 
 import torch
 
@@ -96,17 +99,100 @@ class RegionalTests(unittest.TestCase):
         model=SimpleNamespace(has_moe=True, mod_adaln=True)
         with self.assertRaises(ValueError):regional.attach_regional_ops(model)
 
+    def test_production_plan_adds_one_middle_case_only(self):
+        cfg = {'model': {'dim': 3840}, 'training': {'batch_size_per_device': 4},
+               'dataset': {'buckets': ['256x192', '256_square', '512x384', '512_square']},
+               'components': {'text_encoder': {'max_length': 640}}}
+        plan = regional.warmup_plan(cfg)
+        self.assertEqual(len(plan), 17)
+        self.assertEqual(plan[-1], (4, 192, 400))
+
+    def run_phase(self, rank, fail=None, remote=None):
+        model = make_model()
+        ops = regional.attach_regional_ops(model, backend='eager')
+        events = []
+
+        def warm(_, cfg, ops, name):
+            events.append(name)
+            if fail:
+                fail(name)
+
+        def reduce(status, op):
+            self.assertEqual(op, torch.distributed.ReduceOp.MAX)
+            events.append(int(status.item()))
+            if remote and len(events) == remote[0]:
+                status.fill_(remote[1])
+
+        with patch.dict(os.environ, {'LOCAL_RANK': str(rank)}), \
+             patch.object(torch.distributed, 'is_initialized', return_value=True), \
+             patch.object(torch.distributed, 'all_reduce', side_effect=reduce), \
+             patch.object(regional, '_warm_region', side_effect=warm):
+            regional.warmup_regional_distributed(model, {}, ops, logging.getLogger('regional'))
+        self.assertTrue(ops.sealed)
+        return model, ops, events
+
     def test_node_leader_warms_before_followers(self):
-        from unittest.mock import patch
-        for local_rank, expected in [('0', ['warm', 'barrier', 'barrier']),
-                                     ('1', ['barrier', 'warm', 'barrier'])]:
-            events=[]
-            with patch.dict(os.environ, {'LOCAL_RANK':local_rank}), \
-                 patch.object(torch.distributed, 'is_initialized', return_value=True), \
-                 patch.object(torch.distributed, 'barrier', side_effect=lambda: events.append('barrier')), \
-                 patch.object(regional, 'warmup_regional', side_effect=lambda *a: events.append('warm')):
-                regional.warmup_regional_distributed(None,None,None,None)
-            self.assertEqual(events,expected)
+        work = ['ffn', 0, 'residual', 0, 'norm_mod', 0]
+        for rank, expected in [(0, work + [0]*3), (1, [0]*3 + work)]:
+            model, ops, events = self.run_phase(rank)
+            self.assertEqual(events, expected)
+            self.assertFalse(ops.disabled)
+            self.assertIs(model._regional_ops, ops)
+
+    def test_single_rank_refusal_disables_region_everywhere(self):
+        def refuse(name):
+            if name == 'norm_mod':
+                raise Unsupported('Attempt to trace generator')
+
+        for rank, fail, remote, count in [(0, refuse, None, 8), (1, None, (3, 1), 7),
+                                          (0, None, (9, 1), 9), (1, refuse, None, 9)]:
+            model, ops, events = self.run_phase(rank, fail, remote)
+            self.assertEqual(ops.disabled, {'norm_mod'})
+            self.assertIs(model._regional_ops, ops)
+            self.assertTrue(all(block._regional_ops is ops for block in model.blocks))
+            self.assertEqual(len(events), count)
+
+    def test_total_refusal_restores_native_model(self):
+        def refuse(name):
+            raise Unsupported('unavailable')
+
+        model, ops, events = self.run_phase(0, refuse)
+        self.assertEqual(ops.disabled, set(ops.functions))
+        self.assertFalse(hasattr(model, '_regional_ops'))
+        self.assertTrue(all(not hasattr(b, '_regional_ops') for b in model.blocks))
+        self.assertEqual(events, ['ffn', 1, 'residual', 1, 'norm_mod', 1])
+
+    def test_fatal_errors_propagate_even_if_wrapped(self):
+        for error in (torch.OutOfMemoryError('OOM'), RuntimeError('CUDA error'),
+                      RuntimeError('NCCL error'), FloatingPointError('nonfinite gradient')):
+            for mode in ('raw', 'cause', 'context'):
+                def fail(name):
+                    if mode == 'raw':
+                        raise error
+                    try:
+                        raise error
+                    except Exception:
+                        if mode == 'cause':
+                            raise Unsupported('wrapper') from error
+                        raise Unsupported('wrapper') from None
+
+                with self.subTest(error=error, mode=mode):
+                    with self.assertRaises(type(error) if mode == 'raw' else Unsupported):
+                        self.run_phase(0, fail)
+        with self.assertRaisesRegex(RuntimeError, 'another rank'):
+            self.run_phase(1, remote=(1, 2))
+        for message in ['CUDA error', 'NCCL error', 'NaN', 'Out of memory', 'numerical issue',
+                        'Inf', 'OutOfMemoryError', 'FloatingPointError']:
+            self.assertFalse(regional._recoverable(Unsupported(message)))
+
+    def test_unsupported_after_warmup_is_fatal(self):
+        model = make_model()
+        ops = regional.attach_regional_ops(model, backend='eager')
+        ops.seal()
+        with patch.dict(ops.functions, {'ffn': unittest.mock.Mock(side_effect=Unsupported('late'))}):
+            with self.assertRaisesRegex(Unsupported, 'late'):
+                ops.ffn(torch.zeros(2, 3, 256), model.blocks[0].ff)
+        self.assertFalse(ops.disabled)
 
 
 def gpu_check():
@@ -135,6 +221,84 @@ def gpu_check():
                       'peak_gib':torch.cuda.max_memory_allocated()/2**30},indent=2))
 
 
+def distributed_check():
+    """torchrun --nproc-per-node=8 tests/test_regional_compile.py --distributed"""
+    from datetime import timedelta
+    from torch._dynamo.utils import counters
+    dist = torch.distributed
+    device = torch.device('cuda', int(os.environ['LOCAL_RANK']))
+    torch.cuda.set_device(device)
+    dist.init_process_group('nccl', device_id=device, timeout=timedelta(minutes=5))
+    rank = dist.get_rank()
+    assert dist.get_world_size() >= 2 and model_module._FA3
+    follower = dist.get_world_size() - 1
+    cfg = {'model': {}, 'training': {'batch_size_per_device': 2},
+           'components': {'text_encoder': {'max_length': 32}},
+           'dataset': {'buckets': ['64_square', '64x48']}}
+    logging.basicConfig(level=logging.INFO)
+    log = logging.getLogger('regional-test')
+    warm = regional._warm_region
+
+    def generator(x):
+        yield x
+
+    def inject(model, config, ops, name):
+        if rank == target and mode == 'fatal':
+            raise Unsupported('wrapped') from torch.OutOfMemoryError('test OOM')
+        if rank == target and name in refused:
+            # Real Dynamo refusal of a deliberately substituted generator.
+            torch.compile(generator, fullgraph=True)(torch.ones(1, device=device))
+            raise AssertionError('generator was not refused')
+        warm(model, config, ops, name)
+
+    try:
+        for mode, target, refused in [
+                ('normal', -1, set()), ('leader', 0, {'norm_mod'}),
+                ('follower', follower, {'ffn'}), ('total', 0, {'ffn', 'norm_mod', 'residual'}),
+                ('fatal', follower, set())]:
+            torch._dynamo.reset()
+            torch.manual_seed(42)
+            eager = make_model().to(device, dtype=torch.bfloat16)
+            eager.activation_checkpointing = False
+            candidate = copy.deepcopy(eager)
+            ops = regional.attach_regional_ops(candidate)
+            rng = torch.cuda.get_rng_state().clone()
+            try:
+                with patch.object(regional, '_warm_region', side_effect=inject):
+                    regional.warmup_regional_distributed(candidate, cfg, ops, log)
+            except (Unsupported, RuntimeError) as exc:
+                if mode != 'fatal':
+                    raise
+                if rank == target:
+                    assert isinstance(exc.__cause__, torch.OutOfMemoryError)
+                else:
+                    assert 'another rank' in str(exc)
+                dist.barrier()
+                print('FATAL_PROPAGATED', rank, flush=True)
+                continue
+            assert mode != 'fatal' and ops.disabled == refused and ops.sealed
+            assert torch.equal(rng, torch.cuda.get_rng_state())
+            assert all(p.grad is None for p in candidate.parameters())
+            assert hasattr(candidate, '_regional_ops') == (mode != 'total')
+            graphs = counters['stats']['unique_graphs']
+            opt = torch.optim.AdamW(candidate.parameters(), lr=0.001)
+            result = compare(eager, candidate, inputs(device, torch.bfloat16, 4, 4, 9), 0.04)
+            assert counters['stats']['unique_graphs'] == graphs
+            metrics = ops.metrics()
+            hits = {k: ops.calls[k] - metrics[f'compile/regional_eager_calls/{k}']
+                    for k in ops.functions}
+            assert {k for k, v in hits.items() if v > 0} == set(ops.functions) - refused, hits
+            opt.step()
+            changed = any(not torch.equal(a, b) for a, b in zip(candidate.parameters(), eager.parameters()))
+            assert changed and all(torch.isfinite(p).all() for p in candidate.parameters())
+            dist.barrier()
+            print('REGIONAL_PASS', json.dumps(dict(rank=rank, mode=mode, hits=hits,
+                  result=result, changed=changed, graphs=graphs)), flush=True)
+    finally:
+        dist.destroy_process_group()
+
+
 if __name__=='__main__':
     if '--gpu' in sys.argv:gpu_check()
+    elif '--distributed' in sys.argv:distributed_check()
     else:unittest.main()

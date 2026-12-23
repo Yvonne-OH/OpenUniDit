@@ -40,12 +40,15 @@ class RegionalOps:
             'ffn': torch.compile(_ffn, backend=backend, fullgraph=True),
             'residual': torch.compile(_residual, backend=backend, fullgraph=True),
         }
+        self.disabled = set()
         self.sealed = False
         self.calls = Counter()
         self.eager_baseline = Counter()
 
     def _call(self, name, *args):
         self.calls[name] += 1
+        if name in self.disabled:
+            return {'norm_mod': _norm_mod, 'ffn': _ffn, 'residual': _residual}[name](*args)
         # This policy catches guard misses, not runtime/compile exceptions.
         # Never suppress OOM, kernel errors, or numerical failures.
         stance = torch.compiler.set_stance('eager_on_recompile') if self.sealed else nullcontext()
@@ -112,63 +115,144 @@ def warmup_plan(cfg):
         pairs.add((batch, (width // 16) * (height // 16)))
     maximum = int(cfg['components']['text_encoder'].get('max_length', 1280))
     lengths = sorted({max(2, min(n, maximum)) for n in (2, 128, 512, maximum)})
-    return [(b, image, text) for b, image in sorted(pairs) for text in lengths]
+    plan = [(b, image, text) for b, image in sorted(pairs) for text in lengths]
+    # H800, BF16, width 3840, B=4: the norm_mod guard for 342..480
+    # is missed by both the 128 and 512 text cases. One pair covers it.
+    images = [image for b, image in pairs if b == 4]
+    if cfg['model'].get('dim') == 3840 and images and maximum >= 342:
+        middle = (4, min(images), min(maximum, 400))
+        if middle not in plan:
+            plan.append(middle)
+    return plan
+
+
+def _warm_region(model, cfg, ops, name):
+    """Use private parameters and the same batch, stride and dynamic axes as training."""
+    from types import SimpleNamespace
+    block = model.blocks[0]
+    weight = block.ff[0].weight
+    device, dtype, dim = weight.device, weight.dtype, weight.shape[1]
+    if device.type != 'cuda':
+        raise ValueError('Production regional warmup requires CUDA')
+
+    def private(p):
+        return torch.nn.Parameter(p.detach().clone())
+
+    params = []
+    if name == 'ffn':
+        up, down = private(weight), private(block.ff[2].weight)
+        params = [up, down]
+        ff = [SimpleNamespace(weight=up), None, SimpleNamespace(weight=down)]
+    elif name == 'norm_mod':
+        params = [private(block.norm1.weight)]
+        norm = SimpleNamespace(weight=params[0], eps=block.norm1.eps)
+    with torch.random.fork_rng(devices=[device.index]):
+        for batch, image, text in warmup_plan(cfg):
+            def random(*shape):
+                return torch.randn(*shape, device=device, dtype=dtype, requires_grad=True)
+
+            x = random(batch, image + text, dim)
+            inputs = [x]
+            if name == 'ffn':
+                out = ops.ffn(x, ff)
+                out_img = ops.ffn(x[:, :image].contiguous(), ff)
+                loss = out.float().square().mean() + out_img.float().square().mean()
+            else:
+                mods = random(batch, dim * 6)
+                inputs.append(mods)
+                shift, scale, gate, _, _, _ = mods.chunk(6, -1)
+                if name == 'norm_mod':
+                    a = ops.norm_mod(x[:, :image], norm, scale, shift)
+                    b = ops.norm_mod(x[:, image:], norm, scale, shift)
+                else:
+                    update = random(*x.shape)
+                    inputs.append(update)
+                    a = ops.residual(x[:, :image], update[:, :image], gate)
+                    b = ops.residual(x[:, image:], update[:, image:], gate)
+                loss = a.float().square().mean() + b.float().square().mean()
+            loss.backward()
+            if not torch.isfinite(loss).item() or not all(
+                    torch.isfinite(p.grad).all().item() for p in inputs + params):
+                raise FloatingPointError(f'Nonfinite {name} warmup loss or gradient')
+            for p in params:
+                p.grad = None
+    torch.cuda.synchronize(device)
+
+
+def _recoverable(exc):
+    """Fail closed on wrapped errors and Unsupported subclasses such as UserError."""
+    from torch._dynamo.exc import Unsupported
+    return (type(exc) is Unsupported and exc.__cause__ is None and exc.__context__ is None
+            and not re.search(r'cuda|nccl|out.?of.?memory|\boom\b|\bnan\b|\binf\b|non.?finite|'
+                              r'overflow|numerical|floating.?point|division by zero|device.side assert',
+                              str(exc), flags=re.I))
+
+
+def _warm_phase(model, cfg, ops, logger, name, phase, active, status):
+    # Preallocated before the attempt. All peers vote even if only local leaders
+    # warmed up. A fatal failure takes priority over a recoverable refusal.
+    error = None
+    code = 0
+    if active:
+        try:
+            with torch._dynamo.config.patch(verbose=True):
+                _warm_region(model, cfg, ops, name)
+        except Exception as exc:
+            if _recoverable(exc):
+                code = 1
+                import inspect
+                import traceback
+                for frame, _ in traceback.walk_tb(exc.__traceback__):
+                    obj = frame.f_locals.get('code')
+                    if inspect.iscode(obj) and obj.co_flags & inspect.CO_GENERATOR:
+                        logger.warning('Dynamo generator: %s %s:%s', obj.co_name,
+                                       obj.co_filename, obj.co_firstlineno)
+                        break
+                logger.warning('regional warmup %s %s: Dynamo Unsupported: %s',
+                               phase, name, str(exc).splitlines()[:1])
+            else:
+                error, code = exc, 2
+    if status is not None:
+        status.fill_(code)
+        torch.distributed.all_reduce(status, op=torch.distributed.ReduceOp.MAX)
+        code = int(status.item())
+    if error is not None:
+        raise error
+    if code == 2:
+        raise RuntimeError(f'Fatal regional warmup error on another rank: {phase} {name}')
+    if code == 1:
+        ops.disabled.add(name)
+        logger.warning('regional warmup %s: disabling %s on all ranks (Dynamo Unsupported)',
+                       phase, name)
+
+
+def _warm_all(model, cfg, ops, logger, distributed):
+    start = time.perf_counter()
+    phases = [('local', True)]
+    status = None
+    if distributed:
+        leader = int(os.environ.get('LOCAL_RANK', '0')) == 0
+        phases = [('leader', leader), ('followers', not leader)]
+        status = torch.zeros(1, device=model.blocks[0].ff[0].weight.device, dtype=torch.int32)
+    for phase, active in phases:
+        for name in ('ffn', 'residual', 'norm_mod'):
+            if name not in ops.disabled:
+                _warm_phase(model, cfg, ops, logger, name, phase, active, status)
+    ops.seal()
+    enabled = sorted(set(ops.functions) - ops.disabled)
+    if not enabled:
+        for block in model.blocks:
+            del block._regional_ops
+        del model._regional_ops
+    logger.info('regional compile warmup complete: %.1fs; enabled=%s disabled=%s; guard misses use eager',
+                time.perf_counter() - start, enabled, sorted(ops.disabled))
 
 
 def warmup_regional(model, cfg, ops, logger):
-    block = model.blocks[0]
-    device, dtype = block.ff[0].weight.device, block.ff[0].weight.dtype
-    if device.type != 'cuda':
-        raise ValueError('Production regional warmup requires CUDA')
-    plan = warmup_plan(cfg)
-    start = time.perf_counter()
-    # Copies avoid DeepSpeed's gradient hooks and all training-state mutations.
-    up = torch.nn.Parameter(block.ff[0].weight.detach().clone())
-    down = torch.nn.Parameter(block.ff[2].weight.detach().clone())
-    weight = torch.nn.Parameter(block.norm1.weight.detach().clone())
-    from types import SimpleNamespace
-    norm = SimpleNamespace(weight=weight, eps=block.norm1.eps)
-    ff = [SimpleNamespace(weight=up), None, SimpleNamespace(weight=down)]
-    dim = up.shape[1]
-    with torch.random.fork_rng(devices=[device.index]):
-        for index, (batch, image, text) in enumerate(plan):
-            logger.info('regional compile warmup %d/%d B=%d image=%d text=%d',
-                        index + 1, len(plan), batch, image, text)
-            x = torch.randn(batch, image + text, dim, device=device, dtype=dtype, requires_grad=True)
-            mods = torch.randn(batch, dim * 6, device=device, dtype=dtype, requires_grad=True)
-            shift, scale, gate, _, _, _ = mods.chunk(6, -1)
-            img, txt = x[:, :image], x[:, image:]
-            y = torch.cat((ops.norm_mod(img, norm, scale, shift),
-                           ops.norm_mod(txt, norm, scale, shift)), 1)
-            f = ops.ffn(y, ff)
-            a = ops.residual(img, f[:, :image], gate)
-            b = ops.residual(txt, f[:, image:], gate)
-            # Also cover contiguous image-only output of the final block.
-            final = ops.ffn(ops.norm_mod(a, norm, scale, shift), ff)
-            out = ops.residual(a, final, gate)
-            (out.float().square().mean() + b.float().square().mean()).backward()
-            up.grad = down.grad = weight.grad = None
-            del x, mods, shift, scale, gate, img, txt, y, f, a, b, final, out
-    torch.cuda.synchronize(device)
-    ops.seal()
-    logger.info('regional compile warmup complete: %.1fs; guard misses use eager; regions=%s',
-                time.perf_counter() - start, ','.join(ops.functions))
+    _warm_all(model, cfg, ops, logger, False)
 
 
 def warmup_regional_distributed(model, cfg, ops, logger):
-    """Populate node-local disk caches before the remaining local ranks warm up.
-
-    Every process must still warm its own Dynamo/AOT state. Only disk artifacts
-    are shared. All ranks enter the same two barriers; warmup itself has no
-    distributed calls and operates solely on private parameter copies.
-    """
+    """Vote on every region before moving from node-local leaders to followers."""
     dist = torch.distributed
-    if not dist.is_available() or not dist.is_initialized():
-        return warmup_regional(model, cfg, ops, logger)
-    leader = int(os.environ.get('LOCAL_RANK', '0')) == 0
-    if leader:
-        warmup_regional(model, cfg, ops, logger)
-    dist.barrier()
-    if not leader:
-        warmup_regional(model, cfg, ops, logger)
-    dist.barrier()
+    _warm_all(model, cfg, ops, logger, dist.is_available() and dist.is_initialized())

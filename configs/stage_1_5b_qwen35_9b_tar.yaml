@@ -549,7 +549,7 @@ training:
   mixed_precision: bf16
   optimizer: adamw
   torch_compile: false
-  regional_compile: false  # opt-in: tensor regions only; benchmark before enabling
+  regional_compile: true  # opt-in: tensor regions only; benchmark before enabling
   muon:
     enabled: false
     momentum: 0.95
