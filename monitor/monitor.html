@@ -288,6 +288,18 @@ th{background:var(--card2);color:var(--sub);font-weight:600}
 .stepList button[aria-pressed=true]{background:var(--blue);color:#fff}
 .stepList button:hover{box-shadow:inset 0 0 0 1px var(--blue)}
 @media(max-width:700px){.quick{display:none}.steps{gap:10px}.steps .btn{padding-inline:11px}}
+
+#netStats{padding:11px 0 9px;border-top:1px solid var(--line2);margin-top:10px}
+.netLine{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 22px;font-size:12px;color:var(--sub)}
+.netLine b{font-size:14px;color:var(--ink)}
+.netLine strong{font-size:18px;color:var(--ink);font-weight:650;letter-spacing:-.35px}
+.netTime{margin-left:auto}.netNote{margin-top:4px;color:var(--sub);font-size:12px}
+@media(max-width:750px){
+ .netLine{gap:3px 15px}
+ .netLine b{width:100%}.netTime{margin:0;width:100%}
+ .netNote,.netLine,.sourceFoot{font-size:11px}
+ .netLine strong{font-size:16px}
+}
 </style>
 </head>
 <body>
@@ -878,6 +890,7 @@ function supplyData(c,io){
     count:ready?c[key]:null,
     pct:ready?c[key]*100/total:null,
     rate:ready?c[key]/seconds:null,
+    logical:i?last.pfs_mib:last.bos_mib,
     queue:i?last.pfsq:last.q,capacity:i?null:last.qcap
   }));
   return {rows,last,seconds,ready};
@@ -901,9 +914,26 @@ function sourceMeter(r){
       <g font-size="11" fill="var(--sub)"><text x="5" y="110">0</text><text x="88" y="110" text-anchor="middle">供数占比</text><text x="174" y="110" text-anchor="end">100%</text></g>
     </svg>
     <div><div class="speed">${fmt(r.rate,2)}<small>张/秒</small></div>
-    <div class="meterDetail">消费 <strong>${fmtInt(r.count)}</strong> 张<br>${bos?'已解码':'worker 队列'} <strong>${q}</strong></div>
+    <div class="meterDetail">逻辑读取 <strong>${r.logical==null?'未采集':fmt(r.logical,2)+' MiB/s'}</strong><br>消费 <strong>${fmtInt(r.count)}</strong> 张<br>${bos?'已解码':'worker 队列'} <strong>${q}</strong></div>
     ${bos&&r.capacity>0&&r.queue!=null?`<div class="level"><i style="width:${Math.min(100,100*r.queue/r.capacity)}%"></i></div>`:''}
     </div></div>`;
+}
+
+function renderNetwork(){
+  const host=$('#netStats');
+  if(!host||!D)return;
+  const snap=D.cluster?.probe?.latest,net=snap?.network;
+  const age=snap?Date.now()/1000-snap.time:Infinity;
+  const stale=age>300||age< -60;
+  const valid=net&&snap.network_job===D.job.name&&!stale&&net.covered>0&&
+    [net.rx_gbps,net.tx_gbps,net.min_s,net.max_s].every(Number.isFinite);
+  const label=!net?'未采集到网卡计数':stale?'采样已过期':!net.sampled?'接口计数缺失':'等待同节点连续采样';
+  const interval=valid?(Math.round(net.min_s)===Math.round(net.max_s)?fmt(net.min_s,0):fmt(net.min_s,0)+'–'+fmt(net.max_s,0)):'';
+  host.innerHTML=`<div class="netLine"><b>节点实测网速</b>${valid?
+    `<span>接收 <strong>${fmt(net.rx_gbps,2)}</strong> Gbps</span><span>发送 <strong>${fmt(net.tx_gbps,2)}</strong> Gbps</span>`:
+    `<span>${label}</span>`}
+    <span class="netTime">${valid?net.covered:0}/${fmtInt(D.job.nodes)} 节点${valid?' · 间隔 '+interval+' 秒 · '+esc(snap.time_bjt.slice(-8)):''}</span></div>
+    <div class="netNote">bond0 + bond_stor 收发合计，包含其他流量，无法按 BOS / PFS 拆分。</div>`;
 }
 
 function renderSources(c,io){
@@ -912,7 +942,8 @@ function renderSources(c,io){
   const diff=ready&&Math.round(c.img_s*100)!==rows.reduce((a,r)=>a+Math.round(r.rate*100),0);
   $('#sourceCard').innerHTML=`<h3>双源供图 <em>${range}</em><span class="right">合计 <b>${fmt(c?.img_s,2)}</b> 张/秒</span></h3>
     <div class="sourcePair">${rows.map(sourceMeter).join('')}</div>
-    <div class="sourceFoot"><span>队列快照 · step ${fmtInt(last.s)} · BOS 已解码 / 容量 · PFS 为估值</span><span>速度 = 各路消费张数 ÷ 有效秒数${diff?'，分项四舍五入相差 0.01':''}</span></div>`;
+    <div id="netStats"></div>
+    <div class="sourceFoot"><span>逻辑读取与队列取 step ${fmtInt(last.s)} · BOS 已解码 / 容量 · PFS 为估值</span><span>速度 = 各路消费张数 ÷ 有效秒数${diff?'，分项四舍五入相差 0.01':''}</span></div>`;
 }
 
 function render(){
@@ -962,6 +993,7 @@ function render(){
   }).join('');
 
   renderSources(c,IO0);
+  renderNetwork();
   const total=j.total_steps,cur=n.step;
   $('#progFill').style.width=Math.max(0.4,Math.min(100,cur/total*100))+'%';
   $('#progLabels').innerHTML=`<span>当前 <b class="mono">${fmtInt(cur)}</b> / 计划总步数 ${fmtInt(total)}（全局 ${(cur/total*100).toFixed(2)}%）</span><span>本次会话已推进 ${fmtInt(cur-s0)} 步（自 ${fmtInt(s0)} 恢复点）</span>`;
@@ -1646,6 +1678,7 @@ applyTheme(document.documentElement.dataset.theme);
 
 load();
 setInterval(load,60000);
+setInterval(renderNetwork,15000);
 </script>
 </body>
 </html>

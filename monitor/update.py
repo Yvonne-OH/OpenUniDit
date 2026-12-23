@@ -613,6 +613,63 @@ def read_cluster(jdir, gpus_per_node=8):
     }
 
 
+# Host network counters cannot distinguish BOS, PFS and other traffic.
+# Count only the two verified, independent bond masters, never their members.
+BONDS = ("bond0", "bond_stor")
+
+
+def network_sample(text, stamp):
+    metrics = {}
+    for key, device, value in re.findall(
+        r'^node_network_(flags|iface_id|receive_bytes_total|transmit_bytes_total)\{device="(bond0|bond_stor)"\}\s+(\S+)', text, re.M
+    ):
+        value = float(value)
+        if not math.isfinite(value) or value < 0:
+            return None
+        metrics[device, key] = int(value)
+    boot = re.search(r"^node_boot_time_seconds\s+(\S+)", text, re.M)
+    if not boot:
+        return None
+    sample = {"t": stamp, "boot": int(float(boot.group(1)))}
+    for dev in BONDS:
+        flags = metrics.get((dev, "flags"), 0)
+        if flags & 0xC01 != 0x401:  # UP + MASTER, not SLAVE
+            return None
+        fields = [metrics.get((dev, k)) for k in ("iface_id", "receive_bytes_total", "transmit_bytes_total")]
+        if None in fields:
+            return None
+        sample[dev] = fields
+    return sample
+
+
+def network_rate(nodes, previous, job):
+    old = previous.get("nodes", []) if previous.get("network_job") == job else []
+    identity = lambda x: (x.get("host"), x.get("pod"), x.get("node"))
+    prior = {identity(n): n.get("net") for n in old}
+    seen, spans = set(), []
+    rx = tx = 0.0
+    for n in nodes:
+        a, b = prior.get(identity(n)), n.get("net")
+        host = n.get("host")
+        if not a or not b or not host or host in seen or a["boot"] != b["boot"]:
+            continue
+        dt = b["t"] - a["t"]
+        if not 10 <= dt <= 300:
+            continue
+        if any(d not in a or d not in b or a[d][0] != b[d][0] or
+               b[d][1] < a[d][1] or b[d][2] < a[d][2] for d in BONDS):
+            continue
+        seen.add(host)
+        spans.append(dt)
+        rx += sum(b[d][1] - a[d][1] for d in BONDS) / dt
+        tx += sum(b[d][2] - a[d][2] for d in BONDS) / dt
+    return {"covered": len(seen), "sampled": sum(bool(n.get("net")) for n in nodes),
+            "rx_gbps": round(rx * 8e-9, 5) if spans else None,
+            "tx_gbps": round(tx * 8e-9, 5) if spans else None,
+            "min_s": round(min(spans), 2) if spans else None,
+            "max_s": round(max(spans), 2) if spans else None}
+
+
 def probe_hosts(jobname):
     """通过 AIHC 客户端动态获取当前作业 32 个宿主 IP，再抓 node_exporter(9100) 与 DCGM(9400)。"""
     if not (os.path.exists(AIHC_SCRIPT) and os.path.exists(AIHC_CRED)):
@@ -650,6 +707,10 @@ def probe_hosts(jobname):
         out = {"node": idx, "host": host, "pod": pod}
         try:
             t = grab(host, 9100)
+            try:
+                out["net"] = network_sample(t, time.time())
+            except (ValueError, OverflowError):
+                out["net"] = None
             av, tot = one(t, r"^node_memory_MemAvailable_bytes\s+(\S+)"), one(t, r"^node_memory_MemTotal_bytes\s+(\S+)")
             oom, load = one(t, r"^node_vmstat_oom_kill\s+(\S+)"), one(t, r"^node_load1\s+(\S+)")
             out.update(mem_avail=round(av / 2**30, 2) if av is not None else None,
@@ -699,6 +760,8 @@ def probe_hosts(jobname):
     snap = {
         "time": time.time(),
         "time_bjt": datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d %H:%M:%S"),
+        "network_job": jobname,
+        "network": network_rate(nodes, hist[-1] if hist else {}, jobname),
         "nodes_ok": sum(1 for n in nodes if "err9100" not in n and "err9400" not in n),
         "nodes": nodes,
         "summary": {
@@ -812,13 +875,18 @@ def main():
     sigma = read_sigma(jdir)
     pf = os.path.join(DATA_DIR, "probe_history.json")
     try:
-        fresh = (now - os.path.getmtime(pf)) < 100
+        age_probe = now - os.path.getmtime(pf)
+        with open(pf, encoding="utf-8") as f:
+            cached = json.load(f)
+        previous = cached[-1]
+        # On initial rollout or job change, take a baseline immediately.
+        threshold = 100 if previous.get("network", {}).get("covered") else 55
+        fresh = 0 <= age_probe < threshold and previous.get("network_job") == jm["name"]
     except Exception:
         fresh = False
     if fresh:
         try:
-            cluster["probe"] = {"latest": json.load(open(pf, encoding="utf-8"))[-1],
-                                "history": json.load(open(pf, encoding="utf-8"))}
+            cluster["probe"] = {"latest": previous, "history": cached}
         except Exception:
             cluster["probe"] = None
     else:
@@ -828,6 +896,13 @@ def main():
             print("probe fail:", type(e).__name__, e)
             cluster["probe"] = None
 
+    # The frontend only uses aggregate historical probe data.
+    if cluster.get("probe"):
+        pr = cluster["probe"]
+        pr["history"] = [{k: v for k, v in sample.items() if k != "nodes"}
+                         for sample in pr["history"]]
+        for node in pr["latest"].get("nodes", []):
+            node.pop("net", None)
     last_s = max([p["s"] for p in io] + [p["s"] for p in loss] + [0])
     last_ts = max([p["t"] for p in io if p["t"]] + [p["t"] for p in loss if p["t"]] + [0])
     age = now - last_ts if last_ts else None
