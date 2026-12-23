@@ -67,6 +67,24 @@ class RegionalTests(unittest.TestCase):
         torch._dynamo.reset()
         torch.manual_seed(42)
 
+    def test_dynamic_graph_helpers_are_ready_before_first_region(self):
+        from contextlib import ExitStack
+        from torch._dynamo import utils
+        names = ('record_pregraph_bytecode_enter', 'record_pregraph_bytecode_exit', 'call_size')
+        if not all(hasattr(utils, name) for name in names):
+            self.skipTest('Dynamo version without the PyTorch 2.10 pregraph helpers')
+        # Simulate cold lazy wrappers even when an earlier test compiled a graph.
+        with ExitStack() as stack:
+            cold = []
+            for name in names:
+                def helper(*args, original=getattr(utils, name)):
+                    return original(*args)
+                cold.append(helper)
+                stack.enter_context(patch.object(utils, name, torch._disable_dynamo(helper)))
+            regional.RegionalOps()
+            for name, helper in zip(names, cold):
+                self.assertIsNotNone(getattr(helper, '__dynamo_disable', None), name)
+
     def test_model_gradients_state_dict_and_sealed_guard_misses(self):
         eager=make_model(); candidate=copy.deepcopy(eager); compiled=[]
         def backend(gm, example_inputs):

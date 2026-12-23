@@ -33,8 +33,22 @@ def _residual(x, update, gate):
     return x + update * gate[:, None]
 
 
+def _prime_dynamo_helpers():
+    # PyTorch 2.10 emits these calls before a dynamic graph. Their first call
+    # lazily imports torch._dynamo, which would trace the elastic agent's
+    # import-hook generator under fullgraph. Populate the normal caches here.
+    from torch._dynamo import utils
+    enter = getattr(utils, 'record_pregraph_bytecode_enter', None)
+    leave = getattr(utils, 'record_pregraph_bytecode_exit', None)
+    if enter is not None and leave is not None:
+        leave(enter())
+    if hasattr(utils, 'call_size'):
+        utils.call_size(torch.empty(1, device='cpu'), 0)
+
+
 class RegionalOps:
     def __init__(self, backend='inductor'):
+        _prime_dynamo_helpers()
         self.functions = {
             'norm_mod': torch.compile(_norm_mod, backend=backend, fullgraph=True),
             'ffn': torch.compile(_ffn, backend=backend, fullgraph=True),
