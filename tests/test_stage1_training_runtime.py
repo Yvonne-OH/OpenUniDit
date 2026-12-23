@@ -30,7 +30,7 @@ HELPERS = {"_safe_log", "_data_error_category", "TrainingDataStream", "next_trai
            "atomic_write", "save_torch_weights", "sampler_signature", "restore_data_cursor",
            "checkpoint_distributed", "load_weight_candidates", "fixed_validation_plan",
            "run_fixed_validation", "run_next_batch_validation", "wan_latent_stats",
-           "parse_muon_lr", "MuonAdamW", "build_optimizer"}
+           "parse_muon_lr", "MuonAdamW", "build_optimizer", "build_deepspeed_config", "order_microbatches"}
 
 
 def identity_collate(batch):
@@ -82,6 +82,60 @@ class DataError(RuntimeError):
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_zero_override_and_adam_resume(self):
+        ns = helper_namespace()
+        ns["ROOT"] = SOURCE.parents[2]
+        train = {"batch_size_per_device": 4, "gradient_accumulation_steps": 4,
+                 "learning_rate": 8.e-5, "muon": {"enabled": False}}
+        cfg = {"training": train, "distributed": {"config": "configs/zero2_qwen35_9b_dense_160.json"}}
+        base = ns["build_deepspeed_config"](cfg, 256)
+        self.assertEqual(base["train_batch_size"], 4096)
+        cfg["distributed"]["zero_optimization"] = {"overlap_comm": True, "reduce_bucket_size": 256000000}
+        tuned = ns["build_deepspeed_config"](cfg, 256)
+        base["zero_optimization"].update(cfg["distributed"]["zero_optimization"])
+        self.assertEqual(tuned, base)
+        model = torch.nn.Linear(4, 3)
+        old = ns["build_optimizer"](model, train)
+        model(torch.ones(2, 4)).sum().backward()
+        old.step()
+        state = old.state_dict()
+        new = ns["build_optimizer"](model, dict(train, adam={"fused": True, "foreach": False}))
+        new.load_state_dict(state)
+        self.assertIs(new.param_groups[0], new.adam.param_groups[0])
+        self.assertTrue(new.param_groups[0]["fused"])
+        self.assertFalse(new.param_groups[0]["foreach"])
+        self.assertFalse(state["adam"]["param_groups"][0]["fused"])
+        for parameter in model.parameters():
+            self.assertEqual(new.adam.state[parameter]["step"].item(), 1)
+            torch.testing.assert_close(new.adam.state[parameter]["exp_avg"], old.adam.state[parameter]["exp_avg"])
+        new.step()
+        self.assertEqual(new.adam.state[model.weight]["step"].item(), 2)
+
+    def test_stable_whole_microbatches_preserve_draw_order(self):
+        ns = helper_namespace()
+        window = [({"pixel_values": np.empty((4, 3, 1, h, 256)), "captions": [i] * 4}, (2, i))
+                  for i, h in enumerate((256, 128, 128, 192))]
+        cached = (torch.zeros(4, 7, 1), None, None)
+        drawn = []
+
+        def tokenize(captions, cursor):
+            self.assertNotEqual(cursor, (2, 0))
+            return SimpleNamespace(attention_mask=torch.ones(4, 8)), [False] * 4
+
+        def prepare(batch):
+            drawn.append(batch["captions"][0])
+            return torch.randn(4), torch.rand(4), torch.randn(4)
+
+        torch.manual_seed(33)
+        plan = ns["order_microbatches"](window, cached, tokenize, prepare)
+        self.assertEqual(drawn, [0, 1, 2, 3])
+        self.assertEqual([x.cursor[1] for x in plan], [1, 2, 3, 0])
+        self.assertIs(plan[-1].cached, cached)
+        torch.manual_seed(33)
+        for entry, (batch, cursor) in zip(sorted(plan, key=lambda x: x.cursor), window):
+            self.assertIs(entry.batch, batch)
+            torch.testing.assert_close(entry.inputs, prepare(batch))
+
     def ready_resume_fixture(self, enabled=True):
         ns = helper_namespace()
         sampler = FixedSampler(5)

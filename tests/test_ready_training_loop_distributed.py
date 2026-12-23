@@ -139,7 +139,11 @@ class Tokenizer:
     eos_token='<EMPTY>'
     def __init__(self):self.prompts=[]
     def __call__(self,prompts,**kwargs):
-        self.prompts.append(list(prompts));return TokenBatch(prompts)
+        self.prompts.append(list(prompts))
+        batch = TokenBatch(prompts)
+        if '--sort' in sys.argv and len(self.prompts) % 2:
+            batch.attention_mask = torch.ones(len(prompts), 3, dtype=torch.bool)
+        return batch
 
 
 class InspectMonitor:
@@ -156,7 +160,7 @@ class InspectMonitor:
 
 
 def namespace(rank):
-    names={'_safe_log','_data_error_category','next_training_batch','sample_loss_scale','set_lr','sampler_signature',
+    names={'order_microbatches','_safe_log','_data_error_category','next_training_batch','sample_loss_scale','set_lr','sampler_signature',
            'atomic_write','save_torch_weights','save_pure_weights','save_training_snapshot','_read_checkpoint_metadata',
            '_semantic_metadata','restore_data_cursor','checkpoint_distributed'}
     ns=dict(torch=torch,dist=dist,time=time,logging=logging,Path=Path,json=json,re=re,
@@ -205,7 +209,7 @@ def main():
             latents_mean=0.,latents_std_inv=1.,text_encoder=None,tokenizer=tokenizer,tc={},
             chat_format_prompts=lambda tok,prompts,flag,enable_thinking=True:prompts,
             encode_text=lambda enc,inputs,layer:torch.tensor(
-                [sum(p.encode()) for p in inputs.prompts], dtype=torch.float32)[:, None, None].expand(-1, 2, 4),
+                [sum(p.encode()) for p in inputs.prompts], dtype=torch.float32)[:, None, None].expand(-1, inputs.attention_mask.shape[1], 4),
             progress=SimpleNamespace(update=lambda *a:None,set_postfix=lambda **kwargs:None),
             log_every=1,logger=logging.getLogger('ready-loop'),wandb_run=None,swanlab_run=True,
             swanlab=SimpleNamespace(log=lambda payload,step:payloads.append((step,dict(payload)))),
@@ -214,8 +218,12 @@ def main():
         train_main=next(node for node in TREE.body if isinstance(node,ast.FunctionDef) and node.name=='main')
         loop=next(node for node in train_main.body if isinstance(node,ast.While))
         helpers = [node for node in train_main.body if isinstance(node, ast.FunctionDef)
-                   and node.name in {"encode_captions", "fetch_microbatch"}]
+                   and node.name in {"encode_captions", "fetch_microbatch", "tokenize_captions",
+                                     "encode_pixels", "diffusion_draws", "prepare_microbatch"}]
         lookahead = "--text-lookahead" in sys.argv
+        if "--sort" in sys.argv:
+            assert lookahead
+            cfg["training"]["sort_microbatches_by_cost"] = True
         train_stream, encode_stream = Mock(), Mock()
         from collections import deque
         from optimizations.data_cursor_start import stamp_data_origin
@@ -239,7 +247,10 @@ def main():
         if lookahead:
             assert train_stream.wait_stream.call_count >= 4
         assert len(tokenizer.prompts) == len(valid)
-        assert engine.text_ids == [[sum(p.encode()) for p in prompts] for prompts in tokenizer.prompts]
+        order = list(range(len(valid)))
+        if "--sort" in sys.argv:
+            order = [i ^ 1 for i in order]  # Includes the previous step's lookahead moving to slot 2.
+        assert engine.text_ids == [[sum(p.encode()) for p in tokenizer.prompts[i]] for i in order]
         assert engine.global_steps==4 and engine.micro_steps==8
         assert len(valid)==8 and len(requested)==9 and sum(skipped for _,skipped in requested)==1,requested
         assert lr_steps==[1,2,3,4] and [entry['step'] for entry in engine.checkpoints]==[2,4]

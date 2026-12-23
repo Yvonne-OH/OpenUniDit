@@ -319,6 +319,7 @@ class MuonAdamW(torch.optim.Optimizer):
 
     def __init__(self, matrix_params, non_matrix_params, muon_cfg, adam_cfg, lr):
         self.muon = self.adam = None
+        self.adam_impl = {key: adam_cfg[key] for key in ("fused", "foreach") if key in adam_cfg}
         self.matrix_shapes = [tuple(p.shape) for p in matrix_params]
         muon_lr = parse_muon_lr(muon_cfg.get("learning_rate", lr), lr)
         if matrix_params and muon_cfg.get("enabled", True) and hasattr(torch.optim, "Muon"):
@@ -335,12 +336,12 @@ class MuonAdamW(torch.optim.Optimizer):
             self.adam = torch.optim.AdamW(
                 matrix_params + non_matrix_params, lr=lr,
                 betas=tuple(adam_cfg.get("betas", [0.9, 0.95])), eps=float(adam_cfg.get("epsilon", 1e-8)),
-                weight_decay=float(adam_cfg.get("weight_decay", 0.0)))
+                weight_decay=float(adam_cfg.get("weight_decay", 0.0)), **self.adam_impl)
         elif non_matrix_params:
             self.adam = torch.optim.AdamW(
                 non_matrix_params, lr=lr,
                 betas=tuple(adam_cfg.get("betas", [0.9, 0.95])), eps=float(adam_cfg.get("epsilon", 1e-8)),
-                weight_decay=float(adam_cfg.get("weight_decay", 0.0)))
+                weight_decay=float(adam_cfg.get("weight_decay", 0.0)), **self.adam_impl)
         groups = (self.muon.param_groups if self.muon else []) + (self.adam.param_groups if self.adam else [])
         for group in groups:
             group["_lr_scale"] = group["lr"] / lr  # muon group 可能是独立 lr, 记录相对 base lr 的比例
@@ -417,7 +418,12 @@ class MuonAdamW(torch.optim.Optimizer):
         if self.muon and state_dict.get("muon"):
             self.muon.load_state_dict(state_dict["muon"])
         if self.adam and state_dict.get("adam"):
-            self.adam.load_state_dict(state_dict["adam"])
+            adam = state_dict["adam"]
+            if self.adam_impl:
+                # Torch chooses the device for step tensors from the incoming group flags.
+                groups = [dict(group, **self.adam_impl) for group in adam["param_groups"]]
+                adam = dict(adam, param_groups=groups)
+            self.adam.load_state_dict(adam)
         # PyTorch replaces the inner optimizers' group dictionaries when loading.
         self.param_groups = [group for opt in (self.muon, self.adam) if opt is not None
                              for group in opt.param_groups]
@@ -433,6 +439,36 @@ def build_optimizer(model, cfg):
         (rest if head or parameter.ndim != 2 else matrix).append(parameter)
     lr = float(cfg.get("learning_rate", 1e-4))
     return MuonAdamW(matrix, rest, cfg.get("muon", {}), cfg.get("adam", {}), lr)
+
+
+def build_deepspeed_config(cfg, world_size):
+    ds_config_path = Path(cfg["distributed"]["config"])
+    if not ds_config_path.is_absolute():
+        ds_config_path = ROOT / ds_config_path
+    ds_config = json.loads(ds_config_path.read_text())
+    ds_config["train_micro_batch_size_per_gpu"] = int(cfg["training"]["batch_size_per_device"])
+    ds_config["gradient_accumulation_steps"] = int(cfg["training"].get("gradient_accumulation_steps", 1))
+    ds_config["train_batch_size"] = ds_config["train_micro_batch_size_per_gpu"] * ds_config["gradient_accumulation_steps"] * world_size
+    overrides = cfg["distributed"].get("zero_optimization")
+    if overrides:
+        ds_config["zero_optimization"].update(overrides)
+    return ds_config
+
+
+def order_microbatches(window, lookahead_text, tokenize, prepare):
+    """Keep each batch, cursor, CFG decision and random draws together within one update."""
+    from types import SimpleNamespace
+
+    plan = []
+    for index, (batch, cursor) in enumerate(window):
+        cached = lookahead_text if index == 0 else None
+        tokens = None if cached is not None else tokenize(batch["captions"], cursor)
+        length = cached[0].shape[1] if cached is not None else tokens[0].attention_mask.shape[1]
+        h, w = batch["pixel_values"].shape[-2:]
+        # Do the frozen VAE sampling, sigma and noise draws in original data order.
+        plan.append(SimpleNamespace(cost=h * w // 256 + length, batch=batch, cursor=cursor,
+                                    tokens=tokens, cached=cached, inputs=prepare(batch)))
+    return sorted(plan, key=lambda item: item.cost)
 
 
 def sample_loss_scale(local_samples, grad_accum, device):
@@ -1600,13 +1636,7 @@ def main(cleanup):
 
         if selected_backend == "deepspeed":
             client_optimizer = build_optimizer(model, cfg["training"])
-            ds_config_path = Path(cfg["distributed"]["config"])
-            if not ds_config_path.is_absolute():
-                ds_config_path = ROOT / ds_config_path
-            ds_config = json.loads(ds_config_path.read_text())
-            ds_config["train_micro_batch_size_per_gpu"] = int(cfg["training"]["batch_size_per_device"])
-            ds_config["gradient_accumulation_steps"] = int(cfg["training"].get("gradient_accumulation_steps", 1))
-            ds_config["train_batch_size"] = ds_config["train_micro_batch_size_per_gpu"] * ds_config["gradient_accumulation_steps"] * dist.get_world_size()
+            ds_config = build_deepspeed_config(cfg, dist.get_world_size())
             with _loud_phase(rank, logger, f"⚙️ DeepSpeed 引擎初始化 (world_size={dist.get_world_size()}, ZeRO 权重分片)",
                              hint="(静默数分钟属正常)"):
                 engine, ds_optimizer, _, _ = deepspeed.initialize(
@@ -1913,27 +1943,33 @@ def main(cleanup):
             warm_stop.set()
         logger.info("✅ compile warmup 结束 (耗时 %.0fs)", time.time() - warm_state["t0"])
     @torch.no_grad()
-    def encode_captions(captions, cursor):
+    def tokenize_captions(captions, cursor):
+        prompts = [str(c).strip() or tokenizer.eos_token for c in captions]
+        drop = [False] * len(prompts)
+        cfg_dropout = float(cfg["training"].get("cfg_dropout", 0.0))
+        if cfg_dropout > 0:
+            empty_prompt = tokenizer.eos_token or " "
+            if cfg["training"].get("cpu_cfg_dropout", False):
+                # Prompt decisions belong on CPU. Reading a CUDA bool
+                # here waits for the just-enqueued VAE encode to finish.
+                # Seed from the requested data cursor so restarts and
+                # globally skipped batches do not shift this decision.
+                drop_seed = (int(cfg.get("seed", 42)) + rank * 1_000_003
+                             + cursor[0] * 1_000_000_007 + cursor[1])
+                generator = torch.Generator(device="cpu").manual_seed(drop_seed)
+                drop = (torch.rand(len(prompts), generator=generator) < cfg_dropout).tolist()
+            else:
+                drop = (torch.rand(len(prompts), device=device) < cfg_dropout).tolist()
+            prompts = [empty_prompt if dropped else prompt for dropped, prompt in zip(drop, prompts)]
+        prompts = chat_format_prompts(tokenizer, prompts, tc.get("use_chat_template"), tc.get("enable_thinking", True))
+        inputs = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=tc.get("max_length", 512))
+        return inputs, drop
+
+    @torch.no_grad()
+    def encode_captions(captions, cursor, tokenized=None):
         with monitor.phase("text_encode"), data_step_info.phase("text_encode"):
-            prompts = [str(c).strip() or tokenizer.eos_token for c in captions]
-            drop = [False] * len(prompts)
-            cfg_dropout = float(cfg["training"].get("cfg_dropout", 0.0))
-            if cfg_dropout > 0:
-                empty_prompt = tokenizer.eos_token or " "
-                if cfg["training"].get("cpu_cfg_dropout", False):
-                    # Prompt decisions belong on CPU. Reading a CUDA bool
-                    # here waits for the just-enqueued VAE encode to finish.
-                    # Seed from the requested data cursor so restarts and
-                    # globally skipped batches do not shift this decision.
-                    drop_seed = (int(cfg.get("seed", 42)) + rank * 1_000_003
-                                 + cursor[0] * 1_000_000_007 + cursor[1])
-                    generator = torch.Generator(device="cpu").manual_seed(drop_seed)
-                    drop = (torch.rand(len(prompts), generator=generator) < cfg_dropout).tolist()
-                else:
-                    drop = (torch.rand(len(prompts), device=device) < cfg_dropout).tolist()
-                prompts = [empty_prompt if dropped else prompt for dropped, prompt in zip(drop, prompts)]
-            prompts = chat_format_prompts(tokenizer, prompts, tc.get("use_chat_template"), tc.get("enable_thinking", True))
-            inputs = tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=tc.get("max_length", 512)).to(device)
+            inputs, drop = tokenized if tokenized is not None else tokenize_captions(captions, cursor)
+            inputs = inputs.to(device)
             text, mask = encode_text(text_encoder, inputs, tc.get("layer")), inputs.attention_mask.bool()
             # 钳到 >=2 token: dynamo 对 size 0/1 有 0/1 特化, L<=1 的退化 batch 会在单个 rank
             # 上现场触发冷编译 (00:53:11 卡死: rank0 编译 10min+, 其余 rank allreduce 等满 600s 团灭)。
@@ -1942,6 +1978,27 @@ def main(cleanup):
                 text = torch.nn.functional.pad(text, (0, 0, 0, 2 - text.shape[1]))
                 mask = torch.nn.functional.pad(mask, (0, 2 - mask.shape[1]))
         return text, mask, drop
+
+    @torch.no_grad()
+    def encode_pixels(batch):
+        pixels = torch.from_numpy(batch["pixel_values"]).to(device)
+        with monitor.phase("vae"), data_step_info.phase("vae"):
+            latents = (vae.encode(pixels.to(dtype)).latent_dist.sample() - latents_mean) * latents_std_inv
+            ref_args = {}
+            if "references" in batch:
+                from data.datasets.reference_edit import encode_references
+                ref_args["reference_latents"] = encode_references(vae, batch["references"], latents_mean, latents_std_inv, dtype)
+        return pixels, latents, ref_args
+
+    def diffusion_draws(latents):
+        sigma = torch.rand(latents.shape[0], device=device)
+        sigma = sigma * cfg["scheduler"]["shift"] / (1 + (cfg["scheduler"]["shift"] - 1) * sigma)
+        noise = torch.randn_like(latents)
+        return sigma, noise
+
+    def prepare_microbatch(batch):
+        pixels, latents, refs = encode_pixels(batch)
+        return pixels, latents, refs, *diffusion_draws(latents)
 
     def fetch_microbatch(index, pending=None):
         started = time.perf_counter()
@@ -1991,7 +2048,7 @@ def main(cleanup):
         lr_now = set_lr(client_optimizer, ds_optimizer, next_step, cfg["training"])
         if getattr(engine.module, "has_moe", False):
             engine.module.set_moe_routing_step(next_step)
-        # Count admitted examples before backward. Only decoded CPU batches are buffered.
+        # Admit the entire CPU window before preparing any training draws.
         window = []
         prepared_text = None
         local_samples = 0
@@ -2070,21 +2127,27 @@ def main(cleanup):
         loss_scale = sample_loss_scale(local_samples, grad_accum, device)
         validation_due = (cfg["validation"].get("enabled", True) and
                           next_step % int(cfg["validation"].get("every_n_steps", 1000)) == 0)
+        plan = None
+        if cfg["training"].get("sort_microbatches_by_cost", False):
+            if mix is not None or text_stream is None:
+                raise ValueError("Microbatch sorting requires text lookahead and an unmixed training stream")
+            plan = order_microbatches(window, prepared_text, tokenize_captions, prepare_microbatch)
+            window = [(entry.batch, entry.cursor) for entry in plan]
+            if prepared_text is not None and plan[0].cached is None:
+                # The displaced lookahead and the new first encode share Qwen graph buffers.
+                torch.cuda.current_stream(device).wait_stream(text_stream)
+            prepared_text = plan[0].cached
         for micro_idx, (batch, cursor) in enumerate(window):
             padding = batch.get("_optional_bos_padding", False)
-            pixels = torch.from_numpy(batch["pixel_values"]).to(device)
             captions = batch["captions"]
             last_captions = captions
+            if plan is None:
+                pixels, latents, ref_args = encode_pixels(batch)
+            else:
+                pixels, latents, ref_args, sigma, noise = plan[micro_idx].inputs
             with torch.no_grad():
-                # Wan 官方约定: encode 后标准化 z_norm = (z - mean) * latents_std_inv
-                with monitor.phase("vae"), data_step_info.phase("vae"):
-                    latents = (vae.encode(pixels.to(dtype)).latent_dist.sample() - latents_mean) * latents_std_inv
-                    ref_args = {}
-                    if "references" in batch:
-                        from data.datasets.reference_edit import encode_references
-                        ref_args["reference_latents"] = encode_references(vae, batch["references"], latents_mean, latents_std_inv, dtype)
                 if prepared_text is None:
-                    text, mask, cfg_dropped = encode_captions(captions, cursor)
+                    text, mask, cfg_dropped = encode_captions(captions, cursor, plan[micro_idx].tokens if plan else None)
                 else:
                     train_stream = torch.cuda.current_stream(device)
                     train_stream.wait_stream(text_stream)
@@ -2092,9 +2155,8 @@ def main(cleanup):
                     text.record_stream(train_stream)
                     mask.record_stream(train_stream)
             data_step_info.record_shape(pixels, text.shape[1])
-            sigma = torch.rand(latents.shape[0], device=device)
-            sigma = sigma * cfg["scheduler"]["shift"] / (1 + (cfg["scheduler"]["shift"] - 1) * sigma)
-            noise = torch.randn_like(latents)
+            if plan is None:
+                sigma, noise = diffusion_draws(latents)
             xt = (1 - sigma[:, None, None, None, None]) * latents + sigma[:, None, None, None, None] * noise
             next_request = None
             next_input = None
@@ -2121,8 +2183,14 @@ def main(cleanup):
             prepared_text = None
             if next_input is not None and next_input[0] is not None:
                 next_batch, next_cursor = next_input
-                with torch.cuda.stream(text_stream):
-                    prepared_text = encode_captions(next_batch["captions"], next_cursor)
+                # A cross-update lookahead may now belong to a later slot. Use it exactly once.
+                upcoming = plan[micro_idx + 1] if plan and next_request is None else None
+                if upcoming and upcoming.cached is not None:
+                    prepared_text = upcoming.cached
+                else:
+                    with torch.cuda.stream(text_stream):
+                        prepared_text = encode_captions(next_batch["captions"], next_cursor,
+                                                        upcoming.tokens if upcoming else None)
             if next_request is not None:
                 lookahead = next_request, prepared_text
             with monitor.phase("backward"), data_step_info.phase("backward"):
@@ -2155,6 +2223,7 @@ def main(cleanup):
             bins = (sigma.detach() * SIGMA_BUCKETS).long().clamp_(0, SIGMA_BUCKETS - 1)
             micro_bucket_sums.scatter_add_(0, bins, per_sample_loss.detach().float())
             micro_bucket_counts.scatter_add_(0, bins, torch.ones_like(per_sample_loss, dtype=torch.float32))
+        del plan  # Release cached lookahead and per-window inputs before validation/checkpointing.
         if engine.global_steps != updates_before + 1:
             raise RuntimeError("Expected exactly one optimizer update per training step")
         if ema is not None:

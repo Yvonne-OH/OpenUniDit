@@ -5,6 +5,10 @@ seed: 42
 
 distributed:
   backend: deepspeed
+  zero_optimization:
+    overlap_comm: true
+    reduce_bucket_size: 256000000
+    allgather_bucket_size: 500000000
   config: configs/zero2_qwen35_9b_dense_160.json
   world_size: 32
   timeout_seconds: 14400
@@ -74,8 +78,8 @@ components:
     max_length: 640
     frozen_inference_mode: true
     reference_gdn_cuda_graph: true
-    gdn_graph_max_entries: 8
-    gdn_graph_max_chunks: 8
+    gdn_graph_max_entries: 10
+    gdn_graph_max_chunks: 10
     use_chat_template: true
   wan_vae:
     type: AutoencoderKLWan
@@ -539,6 +543,7 @@ training:
   cfg_dropout: 0.1
   batch_size_per_device: 4
   cpu_cfg_dropout: true
+  sort_microbatches_by_cost: true
   prefetch_text_encoding: true  # 在当前微批反向传播时编码下一批文本
   num_workers: 2
   ready_data_pipeline: true
@@ -558,6 +563,8 @@ training:
     weight_decay: 0.0
   adam:
     enabled: true
+    fused: true
+    foreach: false
     betas: [0.9, 0.95]
     epsilon: 1.0e-8
     weight_decay: 0.005
