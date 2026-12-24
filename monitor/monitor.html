@@ -793,8 +793,9 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
       <div class="grid g2">
         <div class="card">
           <h4>队列快照 <em>BOS 已解码 · PFS worker 估值 · 批</em></h4>
+          <div class="pstats" id="queueStats"></div>
           <div class="chart" id="chQueue"></div>
-          <div class="legend"><span>两行各自刻度 · 淡线原始 · 实线高斯趋势 15 步</span><span class="tail" id="qMeta"></span></div>
+          <div class="legend"><span><i class="sw ln" style="background:var(--teal)"></i>BOS 已解码队列</span><span><i class="sw ln" style="background:var(--orange)"></i>PFS worker 队列</span><span class="tail" id="qMeta"></span></div>
         </div>
         <div class="card">
           <h4>重试与推迟 <em>累计计数 · 原始阶跃</em></h4>
@@ -808,12 +809,13 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
           <h4>供数占比 <em>各路当步消费量 / 当步总量 · %</em></h4>
           <div class="pstats" id="bosStats"></div>
           <div class="chart" id="chBos"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span><span class="tail">100% 堆叠面积 · 淡线原始值</span></div>
+          <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span><span><i class="sw ln" style="border-top:2px dashed var(--sub2);background:none;height:0"></i>近 100 步 BOS 均值</span><span class="tail">100% 堆叠面积</span></div>
         </div>
         <div class="card">
           <h4>rank0 缓存填充与预留 <em>BOS 本地缓存 · 两行各自刻度</em></h4>
+          <div class="pstats" id="cacheStats"></div>
           <div class="chart" id="chCache"></div>
-          <div class="legend"><span>淡线原始 · 实线高斯趋势 15 步</span><span class="tail" id="cacheMeta"></span></div>
+          <div class="legend"><span><i class="sw ln" style="background:var(--greenb)"></i>缓存填充速率</span><span><i class="sw ln" style="background:var(--indigo)"></i>预留</span><span class="tail" id="cacheMeta"></span></div>
         </div>
       </div>
     </div>
@@ -1927,21 +1929,29 @@ function render(){
   $('#mibStats').innerHTML=stackStats(mibRows,'MiB/s',2);
   stackArea('chMib',{x:xs,series:mibRows,h:208,aria:'BOS 与 PFS 逻辑读取速度堆叠面积',fmt:v=>fmt(v,2)+' MiB/s',yfmt:v=>fmtInt(Math.round(v)),empty:'等待逐步读取速度'});
   $('#logicalMeta').textContent='最新 '+fmt(latest.bos_mib,2)+' / '+fmt(latest.pfs_mib,2)+' MiB/s · 逻辑量，非网卡带宽';
-  const qcaps=IO.map(d=>d.qcap).filter(Number.isFinite), qcap=qcaps.length?Math.max(...qcaps):null;
-  trendStack('chQueue',{x:xs,labels,xfmt:v=>fmtInt(Math.round(v)),smooth:15,empty:'等待队列逐步采样',aria:'队列快照趋势',
-    rows:[
-      {name:'BOS 已解码队列',color:cssVar('--teal'),ys:IO.map(d=>d.q),unit:'批',digits:0,min:0,max:qcap??undefined},
-      {name:'PFS worker 队列',color:cssVar('--orange'),ys:IO.map(d=>d.pfsq),unit:'批',digits:0},
-    ]});
-  $('#qMeta').textContent='BOS 队列容量 '+fmtInt(qcap)+' 批';
-  const retryYs=IO.map(d=>d.retry), deferredYs=IO.map(d=>d.deferred);
   const maxOf=a=>{const v=a.filter(Number.isFinite);return v.length?Math.max(...v):null};
+  const minOf=a=>{const v=a.filter(Number.isFinite);return v.length?Math.min(...v):null};
+  const qYs=IO.map(d=>d.q), pfsqYs=IO.map(d=>d.pfsq);
+  const qcaps=IO.map(d=>d.qcap).filter(Number.isFinite), qcap=qcaps.length?Math.max(...qcaps):null;
+  const qLast=lastFinite(qYs), pfsqLast=lastFinite(pfsqYs);
+  const qMax=maxOf(qYs), pfsqMin=minOf(pfsqYs), pfsqMax=maxOf(pfsqYs);
+  $('#queueStats').innerHTML=statItems([
+    {lab:'最新 BOS 队列',val:qLast?fmtInt(qLast.v):'—',unit:'批',foot:qLast&&qcap?`占容量 ${fmt(qLast.v/qcap*100,1)}% · 采样最高 ${fmtInt(qMax)}`:(qLast?`采样最高 ${fmtInt(qMax)}`:'—')},
+    {lab:'最新 PFS worker 队列',val:pfsqLast?fmtInt(pfsqLast.v):'—',unit:'批',foot:pfsqMin!=null&&pfsqMax!=null?`采样区间 ${fmtInt(pfsqMin)}–${fmtInt(pfsqMax)}`:'—'},
+  ]);
+  pairArea('chQueue',{x:xs,empty:'等待队列逐步采样',aria:'队列快照：BOS 已解码与 PFS worker 队列',
+    rows:[
+      {name:'BOS 已解码队列',color:cssVar('--teal'),ys:qYs,unit:'批',digits:0,min:0,max:qcap??undefined,meta:qcap?`容量 ${fmtInt(qcap)} 批`:''},
+      {name:'PFS worker 队列',color:cssVar('--orange'),ys:pfsqYs,unit:'批',digits:0},
+    ]});
+  $('#qMeta').textContent='两行各自刻度 · 淡线原始值';
+  const retryYs=IO.map(d=>d.retry), deferredYs=IO.map(d=>d.deferred);
   const lr=lastFinite(retryYs), ld=lastFinite(deferredYs);
   $('#retryStats').innerHTML=statItems([
     {lab:'最新重试轮数',val:lr?fmtInt(lr.v):'—',unit:'轮',foot:`会话累计 · 采样最大 ${fmtInt(maxOf(retryYs))}`},
     {lab:'最新推迟批数',val:ld?fmtInt(ld.v):'—',unit:'批',foot:`会话累计 · 采样最大 ${fmtInt(maxOf(deferredYs))}`},
   ]);
-  stepCounterChart('chRetry',{x:xs,h:178,aria:'重试与推迟累计计数阶跃',fmt:v=>fmtInt(v),empty:'等待重试与推迟采样',
+  stepCounterChart('chRetry',{x:xs,h:226,aria:'重试与推迟累计计数阶跃',fmt:v=>fmtInt(v),empty:'等待重试与推迟采样',
     series:[{name:'重试轮数',color:cssVar('--redb'),ys:retryYs},{name:'推迟批数',color:cssVar('--brown'),ys:deferredYs}]});
   const bosYs=IO.map(d=>d.bos), pfsYs=IO.map(d=>d.bos==null?null:100-d.bos);
   const lastBos=lastFinite(bosYs);
@@ -1949,12 +1959,20 @@ function render(){
     {lab:'最新 BOS 占比',val:lastBos?fmt(lastBos.v,1):'—',unit:'%',foot:c?`近 100 步均值 ${fmt(c.bos_pct,2)}%`:'—'},
     {lab:'最新 PFS 占比',val:lastBos?fmt(100-lastBos.v,1):'—',unit:'%',foot:c?`近 100 步均值 ${fmt(100-c.bos_pct,2)}%`:'—'},
   ]);
-  stackArea('chBos',{x:xs,share:true,h:196,aria:'BOS 与 PFS 供数占比 100% 堆叠面积',fmt:v=>fmt(v,1)+'%',empty:'等待供数占比采样',
+  stackArea('chBos',{x:xs,share:true,h:208,aria:'BOS 与 PFS 供数占比 100% 堆叠面积',fmt:v=>fmt(v,1)+'%',empty:'等待供数占比采样',
+    refs:c?[{v:c.bos_pct,label:`近 100 步 BOS ${fmt(c.bos_pct,2)}%`,color:cssVar('--sub2')}]:[],
     series:[{name:'BOS',color:cssVar('--teal'),ys:bosYs},{name:'PFS',color:cssVar('--orange'),ys:pfsYs}]});
-  trendStack('chCache',{x:xs,labels,xfmt:v=>fmtInt(Math.round(v)),smooth:15,empty:'等待 rank0 缓存采样',aria:'rank0 缓存填充与预留趋势',
+  const fillYs=IO.map(d=>d.fill), resYs=IO.map(d=>d.reserved);
+  const fillLast=lastFinite(fillYs), resLast=lastFinite(resYs);
+  const fillMax=maxOf(fillYs), resMax=maxOf(resYs);
+  $('#cacheStats').innerHTML=statItems([
+    {lab:'最新缓存填充',val:fillLast?fmt(fillLast.v,2):'—',unit:'MiB/s',foot:fillMax!=null?`采样峰值 ${fmt(fillMax,2)} MiB/s`:'—'},
+    {lab:'最新预留',val:resLast?fmt(resLast.v,1):'—',unit:'MiB',foot:resLast&&resMax!=null?`采样峰值 ${fmt(resMax,1)} MiB`:'暂无采样'},
+  ]);
+  pairArea('chCache',{x:xs,empty:'等待 rank0 缓存采样',aria:'rank0 缓存填充与预留趋势',
     rows:[
-      {name:'缓存填充速率',color:cssVar('--greenb'),ys:IO.map(d=>d.fill),unit:'MiB/s',digits:2},
-      {name:'预留',color:cssVar('--indigo'),ys:IO.map(d=>d.reserved),unit:'MiB',digits:1},
+      {name:'缓存填充速率',color:cssVar('--greenb'),ys:fillYs,unit:'MiB/s',digits:2},
+      {name:'预留',color:cssVar('--indigo'),ys:resYs,unit:'MiB',digits:1},
     ]});
   $('#cacheMeta').textContent='rank0 · 缺失点断开';
 
@@ -2589,8 +2607,10 @@ function stackArea(id,o){
   const Y=v=>M.t+ph-(v-dom.min)/(dom.max-dom.min)*ph;
   const yfmt=o.share?(v=>Math.round(v)+'%'):(o.yfmt||(v=>fmtInt(Math.round(v))));
   const xfmt=o.xfmt||(v=>fmtInt(Math.round(v)));
-  const line=cssVar('--line'),sub2=cssVar('--sub2'),sub=cssVar('--sub'),card=cssVar('--card');
+  const line=cssVar('--line'),card=cssVar('--card'),sub=cssVar('--sub'),sub2=cssVar('--sub2');
+  const gids=series.map(()=>'sa'+Math.random().toString(36).slice(2,8));
   let s=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc(o.aria||'堆叠面积趋势')}">`;
+  s+='<defs>'+series.map((se,k)=>`<linearGradient id="${gids[k]}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${withAlpha(se.color,.5)}"/><stop offset="1" stop-color="${withAlpha(se.color,.16)}"/></linearGradient>`).join('')+'</defs>';
   dom.ticks.forEach(t=>{const y=Y(t);
     s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${line}" stroke-width="1"/>`;
     s+=`<text x="${M.l-8}" y="${(y+4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(yfmt(t))}</text>`;
@@ -2620,7 +2640,7 @@ function stackArea(id,o){
       if(j>i){
         let d='';for(let m=i;m<=j;m++)d+=(m===i?'M ':' L ')+X(x[m]).toFixed(1)+' '+Y(top[m]).toFixed(1);
         for(let m=j;m>=i;m--)d+=' L '+X(x[m]).toFixed(1)+' '+Y(low?low[m]:0).toFixed(1);
-        s+=`<path d="${d} Z" fill="${withAlpha(se.color,.34)}"/>`;
+        s+=`<path d="${d} Z" fill="url(#${gids[k]})"/>`;
       }
       i=j+1;
     }
@@ -2637,12 +2657,19 @@ function stackArea(id,o){
         for(let m=i;m<=j;m++){
           const thick=top[m]-(low?low[m]:0);
           if(thick>=(k===0?1e-6:.05)){d+=(any?' L ':'M ')+X(x[m]).toFixed(1)+' '+Y(top[m]).toFixed(1);any=true}
-          else if(any){s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;d='';any=false}
+          else if(any){s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>`;d='';any=false}
         }
-        if(any)s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
+        if(any)s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>`;
       }
       i=j+1;
     }
+  });
+  // 参考线画在面积之上；贴近顶部时标签改放下方，避免压到标题与 100% 刻度
+  (o.refs||[]).forEach(r=>{
+    if(!Number.isFinite(r.v)||r.v<dom.min||r.v>dom.max)return;
+    const y=Y(r.v),lyNearTop=y-8<M.t+10;
+    s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${r.color||sub2}" stroke-width="1" stroke-dasharray="4 4"/>`;
+    if(r.label)s+=`<text x="${(M.l+6).toFixed(1)}" y="${(lyNearTop?y+13:y-5).toFixed(1)}" text-anchor="start" font-size="10.5" fill="${sub2}" paint-order="stroke" stroke="${card}" stroke-width="3.5" stroke-linejoin="round" style="font-variant-numeric:tabular-nums">${esc(r.label)}</text>`;
   });
   for(let k=n-1;k>=0;k--){if(Number.isFinite(smTop[k])){s+=`<circle cx="${X(x[k]).toFixed(1)}" cy="${Y(smTop[k]).toFixed(1)}" r="3.2" fill="${sub}" stroke="${card}" stroke-width="1.6"/>`;break}}
   s+=`<g class="ov"></g><rect class="hit" x="${M.l}" y="${M.t}" width="${pw}" height="${ph}" fill="transparent"/></svg>`;
@@ -2687,8 +2714,10 @@ function stepCounterChart(id,o){
   const mx=Math.max(0,...all),step=Math.max(1,niceStep(Math.max(1,mx)/4)),top=Math.max(step,Math.ceil(mx/step)*step);
   const Y=v=>M.t+ph-(v/(top||1))*ph;
   const xfmt=o.xfmt||(v=>fmtInt(Math.round(v)));
-  const line=cssVar('--line'),sub2=cssVar('--sub2'),sub=cssVar('--sub'),card=cssVar('--card');
+  const line=cssVar('--line'),sub2=cssVar('--sub2'),sub=cssVar('--sub'),card=cssVar('--card'),ink=cssVar('--ink');
+  const gids=series.map(()=>'sc'+Math.random().toString(36).slice(2,8));
   let s=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc(o.aria||'累计计数阶跃')}">`;
+  s+='<defs>'+series.map((se,k)=>`<linearGradient id="${gids[k]}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${withAlpha(se.color,.34)}"/><stop offset="1" stop-color="${withAlpha(se.color,.02)}"/></linearGradient>`).join('')+'</defs>';
   const zeroOnly=!(mx>0);
   for(let t=0;t<=top+1e-9;t+=step){if(zeroOnly&&t>0)break;const y=Y(t);
     s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${line}" stroke-width="1"/>`;
@@ -2699,20 +2728,28 @@ function stepCounterChart(id,o){
     const v=n<2?x[0]:xmin+span*k/(nt-1),tx=X(v);
     s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="${k===0?'start':k===nt-1?'end':'middle'}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(xfmt(v))}</text>`;
   }
-  series.forEach(se=>{
-    let i=0;
-    while(i<n){
-      if(!Number.isFinite(se.ys[i])){i++;continue}
-      let j=i;while(j+1<n&&Number.isFinite(se.ys[j+1]))j++;
-      let d=`M ${X(x[i]).toFixed(1)} ${Y(se.ys[i]).toFixed(1)}`;
-      for(let k=i+1;k<=j;k++)d+=` L ${X(x[k]).toFixed(1)} ${Y(se.ys[k-1]).toFixed(1)} L ${X(x[k]).toFixed(1)} ${Y(se.ys[k]).toFixed(1)}`;
-      s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="${se.ys[j]>0?2:1.4}" stroke-linejoin="round" stroke-linecap="round"${se.ys[j]>0?'':' opacity=".45"'}/>`;
-      for(let k=i+1;k<=j;k++)if(se.ys[k]>se.ys[k-1]){
-        s+=`<circle cx="${X(x[k]).toFixed(1)}" cy="${Y(se.ys[k]).toFixed(1)}" r="3" fill="${se.color}" stroke="${card}" stroke-width="1.4"><title>step ${fmtInt(x[k])} · +${esc(o.fmt?o.fmt(se.ys[k]-se.ys[k-1]):fmtInt(se.ys[k]-se.ys[k-1]))}</title></circle>`;
+  if(zeroOnly){
+    const cx=M.l+pw/2,cy=M.t+ph/2,w=Math.min(244,pw-6),gcol=cssVar('--greenb');
+    s+=`<g><rect x="${(cx-w/2).toFixed(1)}" y="${(cy-25).toFixed(1)}" width="${w.toFixed(1)}" height="50" rx="12" fill="${withAlpha(gcol,.10)}" stroke="${withAlpha(gcol,.32)}" stroke-width="1"/>`;
+    s+=`<text x="${cx.toFixed(1)}" y="${(cy-2).toFixed(1)}" text-anchor="middle" font-size="12.5" font-weight="600" fill="${ink}">全程为 0</text>`;
+    s+=`<text x="${cx.toFixed(1)}" y="${(cy+15).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="${sub2}">本次会话无重试、无推迟</text></g>`;
+  }else{
+    series.forEach((se,si)=>{
+      let i=0;
+      while(i<n){
+        if(!Number.isFinite(se.ys[i])){i++;continue}
+        let j=i,gmax=se.ys[i];while(j+1<n&&Number.isFinite(se.ys[j+1])){j++;gmax=Math.max(gmax,se.ys[j])}
+        let d=`M ${X(x[i]).toFixed(1)} ${Y(se.ys[i]).toFixed(1)}`;
+        for(let k=i+1;k<=j;k++)d+=` L ${X(x[k]).toFixed(1)} ${Y(se.ys[k-1]).toFixed(1)} L ${X(x[k]).toFixed(1)} ${Y(se.ys[k]).toFixed(1)}`;
+        if(j>i&&gmax>0)s+=`<path d="${d} L ${X(x[j]).toFixed(1)} ${Y(0).toFixed(1)} L ${X(x[i]).toFixed(1)} ${Y(0).toFixed(1)} Z" fill="url(#${gids[si]})"/>`;
+        s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="${gmax>0?2.3:1.5}" stroke-linejoin="round" stroke-linecap="round"${gmax>0?'':' opacity=".45"'}/>`;
+        for(let k=i+1;k<=j;k++)if(se.ys[k]>se.ys[k-1]){
+          s+=`<circle cx="${X(x[k]).toFixed(1)}" cy="${Y(se.ys[k]).toFixed(1)}" r="3.4" fill="${se.color}" stroke="${card}" stroke-width="1.6"><title>step ${fmtInt(x[k])} · +${esc(o.fmt?o.fmt(se.ys[k]-se.ys[k-1]):fmtInt(se.ys[k]-se.ys[k-1]))}</title></circle>`;
+        }
+        i=j+1;
       }
-      i=j+1;
-    }
-  });
+    });
+  }
   s+=`<g class="ov"></g><rect class="hit" x="${M.l}" y="${M.t}" width="${pw}" height="${ph}" fill="transparent"/></svg>`;
   host.innerHTML=s;
   const svg=host.querySelector('svg'),ov=svg.querySelector('.ov');
@@ -2731,6 +2768,126 @@ function stepCounterChart(id,o){
         g+=`<circle cx="${gx.toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.6" fill="${card}" stroke="${se.color}" stroke-width="2"/>`;
         html+=`<br><span style="color:${se.color}">●</span> ${esc(se.name)} <b>${esc(o.fmt?o.fmt(v):fmtInt(v))}</b>`;
       }else html+=`<br><span style="color:${se.color}">●</span> ${esc(se.name)} —`;
+    });
+    ov.innerHTML=g;showTipAt(e.clientX,e.clientY,html);
+  });
+  svg.addEventListener('mouseleave',()=>{ov.innerHTML='';hideTip()});
+}
+// 双行面积趋势（队列快照 / rank0 缓存）：两行各自刻度，共用时间轴；渐变面积 + 原始淡线 + 趋势
+function pairArea(id,o){
+  const host=document.getElementById(id); if(!host)return;
+  const x=o.x||[],rows=o.rows||[],n=x.length;
+  if(!n||!rows.length){host.innerHTML=`<div class="empty">${esc(o.empty||'等待逐步采样')}</div>`;return}
+  const W=Math.max(300,Math.round(host.clientWidth||600)),M={l:44,r:14,t:12,b:26};
+  const RH=o.rowH||70,LAB=18,GAP=12,R=rows.length;
+  const pw=Math.max(40,W-M.l-M.r);
+  const H=M.t+R*(LAB+RH)+(R-1)*GAP+M.b;
+  const xmin=Math.min(...x),xmax=Math.max(...x),span=(xmax-xmin)||1;
+  const X=v=>M.l+(v-xmin)/span*pw;
+  const h=o.smooth??15;
+  const card=cssVar('--card'),sub=cssVar('--sub'),sub2=cssVar('--sub2'),line=cssVar('--line');
+  const xfmt=o.xfmt||(v=>fmtInt(Math.round(v)));
+  const compactDom=(lo,hi,count=3,pad=.1)=>{
+    if(!(hi>lo)){const d=Math.abs(lo)*.02||.5;lo-=d;hi+=d}
+    const da=(hi-lo)*pad;let a0=lo-da,b0=hi+da;
+    const step=niceStep((b0-a0)/count);
+    let a=Math.floor(a0/step)*step,b=Math.ceil(b0/step)*step;
+    if(lo>=0&&a<0)a=0;
+    const ticks=[];for(let v=a;v<=b+step*1e-9;v+=step)ticks.push(Number(v.toPrecision(12)));
+    return {min:a,max:b,ticks};
+  };
+  const meta=rows.map(r=>{
+    const vals=r.ys.filter(Number.isFinite),has=vals.length>0;
+    const dLo=has?Math.min(...vals):0,dHi=has?Math.max(...vals):1;
+    let dom,zero=false;
+    if(!has)dom={min:0,max:1,ticks:[]};
+    else if(r.min!=null||r.max!=null){
+      const lo=r.min!=null?r.min:dLo,hi=r.max!=null?r.max:dHi,top=hi>lo?hi:lo+1;
+      dom={min:lo,max:top,ticks:[lo,lo+(top-lo)/2,top]};
+    }else if(dHi<=0&&dLo>=0){zero=true;dom={min:0,max:1,ticks:[0]};}
+    else dom=compactDom(dLo,dHi,3,.1);
+    const range=dom.max-dom.min;
+    const axisFmt=r.axisFmt||(v=>range>=20||Math.max(Math.abs(dom.min),Math.abs(dom.max))>=20?fmtInt(Math.round(v)):fmt(v,range>=4?0:1));
+    const d=r.digits??1;
+    return {r,has,zero,dLo,dHi,dom,axisFmt,sm:has?gaussian(x,r.ys,h):null,fmt:v=>fmt(v,d)};
+  });
+  const gids=meta.map(()=>'pa'+Math.random().toString(36).slice(2,8));
+  let s=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc(o.aria||'双行面积趋势')}">`;
+  s+='<defs>'+meta.map((m,ri)=>`<linearGradient id="${gids[ri]}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${withAlpha(m.r.color,.42)}"/><stop offset="1" stop-color="${withAlpha(m.r.color,.04)}"/></linearGradient>`).join('')+'</defs>';
+  const nt=Math.min(W<460?3:5,n);
+  for(let k=0;k<(n<2?1:nt);k++){
+    const v=n<2?x[0]:xmin+span*k/(nt-1),tx=X(v);
+    s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="${k===0?'start':k===nt-1?'end':'middle'}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(xfmt(v))}</text>`;
+  }
+  meta.forEach((m,ri)=>{
+    const r=m.r,rowTop=M.t+ri*(LAB+RH+GAP),top=rowTop+LAB,bot=top+RH;
+    const Y=v=>bot-((v-m.dom.min)/(m.dom.max-m.dom.min))*RH;
+    s+=`<text x="${M.l}" y="${(rowTop+11).toFixed(1)}" font-size="11.5" fill="${sub}">${esc(r.name)}${r.unit?`<tspan fill="${sub2}"> · ${esc(r.unit)}</tspan>`:''}</text>`;
+    if(r.meta)s+=`<text x="${W-M.r}" y="${(rowTop+11).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}">${esc(r.meta)}</text>`;
+    (m.dom.ticks||[]).forEach(t=>{
+      if(!Number.isFinite(t))return;
+      const y=Y(t);if(!Number.isFinite(y)||y<top-1||y>bot+1)return;
+      s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${line}" stroke-width="1"/>`;
+      s+=`<text x="${M.l-8}" y="${(y+3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(m.axisFmt(t))}</text>`;
+    });
+    if(!m.has){
+      s+=`<text x="${(M.l+pw/2).toFixed(1)}" y="${(top+RH/2+4).toFixed(1)}" text-anchor="middle" font-size="11" fill="${sub2}">暂无采样</text>`;
+      return;
+    }
+    if(m.zero){
+      s+=`<path d="M ${M.l} ${bot.toFixed(1)} L ${(W-M.r).toFixed(1)} ${bot.toFixed(1)}" stroke="${r.color}" stroke-width="1.6" opacity=".55"/>`;
+      const cx=M.l+pw/2,cy=top+RH/2,bw=116,bh=24;
+      s+=`<g><rect x="${(cx-bw/2).toFixed(1)}" y="${(cy-bh/2).toFixed(1)}" width="${bw}" height="${bh}" rx="12" fill="${withAlpha(r.color,.10)}" stroke="${withAlpha(r.color,.30)}"/><text x="${cx.toFixed(1)}" y="${(cy+3.8).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="${sub}">全程为 0</text></g>`;
+      return;
+    }
+    const segs=arr=>{
+      const out=[];let i=0;
+      while(i<n){
+        if(!Number.isFinite(arr[i])){i++;continue}
+        let j=i;while(j+1<n&&Number.isFinite(arr[j+1])&&x[j+1]>=x[j]&&x[j+1]-x[j]<=3*h)j++;
+        out.push({i,j});i=j+1;
+      }
+      return out;
+    };
+    // 原始淡线
+    segs(r.ys).forEach(seg=>{
+      if(seg.j>seg.i){
+        let d='';for(let k=seg.i;k<=seg.j;k++)d+=(k===seg.i?'M ':' L ')+X(x[k]).toFixed(1)+' '+Y(r.ys[k]).toFixed(1);
+        s+=`<path d="${d}" fill="none" stroke="${r.color}" stroke-width="1" stroke-opacity=".32" stroke-linejoin="round"/>`;
+      }else s+=`<circle cx="${X(x[seg.i]).toFixed(1)}" cy="${Y(r.ys[seg.i]).toFixed(1)}" r="2.2" fill="${r.color}" opacity=".35"/>`;
+    });
+    // 趋势渐变面积与曲线
+    segs(m.sm).forEach(seg=>{
+      if(seg.j>seg.i){
+        let d='';for(let k=seg.i;k<=seg.j;k++)d+=(k===seg.i?'M ':' L ')+X(x[k]).toFixed(1)+' '+Y(m.sm[k]).toFixed(1);
+        s+=`<path d="${d} L ${X(x[seg.j]).toFixed(1)} ${bot.toFixed(1)} L ${X(x[seg.i]).toFixed(1)} ${bot.toFixed(1)} Z" fill="url(#${gids[ri]})"/>`;
+        s+=`<path d="${d}" fill="none" stroke="${r.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      }else s+=`<circle cx="${X(x[seg.i]).toFixed(1)}" cy="${Y(m.sm[seg.i]).toFixed(1)}" r="3" fill="${r.color}"/>`;
+    });
+    for(let k=n-1;k>=0;k--){if(Number.isFinite(m.sm[k])){s+=`<circle cx="${X(x[k]).toFixed(1)}" cy="${Y(m.sm[k]).toFixed(1)}" r="3.3" fill="${r.color}" stroke="${card}" stroke-width="1.6"/>`;break}}
+  });
+  const yTop=M.t+LAB,yBot=M.t+(R-1)*(LAB+RH+GAP)+LAB+RH;
+  s+=`<g class="ov"></g><rect class="hit" x="${M.l}" y="${yTop}" width="${pw}" height="${Math.max(20,yBot-yTop)}" fill="transparent"/></svg>`;
+  host.innerHTML=s;
+  const svg=host.querySelector('svg'),ov=svg.querySelector('.ov');
+  svg.addEventListener('mousemove',e=>{
+    const rect=svg.getBoundingClientRect(),px=(e.clientX-rect.left)*(W/rect.width);
+    if(px<M.l-4||px>W-M.r+4||e.clientY<rect.top||e.clientY>rect.bottom){ov.innerHTML='';hideTip();return}
+    const xv=xmin+Math.max(0,Math.min(1,(px-M.l)/pw))*span;
+    let bi=0,bd=Infinity;
+    x.forEach((d,k)=>{const dd=Math.abs(d-xv);if(dd<bd){bd=dd;bi=k}});
+    const gx=X(x[bi]);
+    let g=`<line x1="${gx.toFixed(1)}" x2="${gx.toFixed(1)}" y1="${yTop.toFixed(1)}" y2="${yBot.toFixed(1)}" stroke="${sub}" stroke-width="1" stroke-dasharray="3 3" opacity=".6"/>`;
+    let html=`<b>step ${fmtInt(x[bi])}</b>`;
+    meta.forEach((m,ri)=>{
+      if(!m.has)return;
+      const r=m.r,rowTop=M.t+ri*(LAB+RH+GAP),top=rowTop+LAB,bot=top+RH;
+      const Y=v=>bot-((v-m.dom.min)/(m.dom.max-m.dom.min))*RH;
+      const v=r.ys[bi];
+      if(Number.isFinite(v)){
+        g+=`<circle cx="${gx.toFixed(1)}" cy="${Y(v).toFixed(1)}" r="5" fill="${withAlpha(r.color,.18)}"/><circle cx="${gx.toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.4" fill="${card}" stroke="${r.color}" stroke-width="2"/>`;
+        html+=`<br><span style="color:${r.color}">●</span> ${esc(r.name)} <b>${esc(m.fmt(v))}</b> ${esc(r.unit||'')}`;
+      }else html+=`<br><span style="color:${r.color}">●</span> ${esc(r.name)} —`;
     });
     ov.innerHTML=g;showTipAt(e.clientX,e.clientY,html);
   });
