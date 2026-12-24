@@ -27,6 +27,12 @@ class ReferenceGDNGraphCache:
         self.max_graphs=max(0,int(max_graphs));self.max_chunks=max(1,int(max_chunks))
         self.graphs={};self.hits=0;self.misses=0;self.fallbacks=0
 
+    def has_capture(self, batch, length):
+        # Reference GDN pads to [batch, heads, ceil(length / 64), 64, 64].
+        chunks = (length + 63) // 64
+        return any(len(shape) == 5 and shape[0] == batch and shape[2] == chunks
+                   for _, shape, _, _ in self.graphs)
+
     def stats(self):
         return {'graphs':len(self.graphs),'hits':self.hits,'misses':self.misses,'fallbacks':self.fallbacks}
 

@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 import time
+import threading
 from types import SimpleNamespace
 import uuid
 from contextlib import ExitStack, nullcontext
@@ -240,13 +241,34 @@ def main():
         def fixed_sigma(*shape,**kwargs):
             if kwargs.get('generator') is not None:return original_rand(*shape,**kwargs)
             return torch.full(shape,.5,**kwargs)
+        threaded = "--qwen-thread" in sys.argv
+        if threaded:
+            assert "--precise" in sys.argv
+            cfg["training"]["qwen_launch_thread"] = True
+            ns.update(tc={"type": "qwen3_5"}, text_encoder=SimpleNamespace(training=False))
+        launch_setup = next(node for node in train_main.body if isinstance(node, ast.If)
+                            and "qwen_launch_thread" in ast.unparse(node.test))
+        launch_threads = set()
+        original_encode = ns["encode_text"]
+
+        def tracked_encode(*args):
+            launch_threads.add(threading.current_thread().name)
+            return original_encode(*args)
+
+        ns.update(encode_text=tracked_encode, text_launcher=None)
         with ExitStack() as patches:
+            ns["cleanup"] = patches
             patches.enter_context(patch.object(torch, "rand", side_effect=fixed_sigma))
             if lookahead:
                 patches.enter_context(patch.object(torch.cuda, "stream", return_value=nullcontext()))
                 patches.enter_context(patch.object(torch.cuda, "current_stream", return_value=train_stream))
                 patches.enter_context(patch.object(torch.Tensor, "record_stream", autospec=True))
-            exec(compile(ast.Module(body=[*helpers, loop], type_ignores=[]), str(SOURCE), "exec"), ns)
+            if threaded:
+                patches.enter_context(patch.object(torch.cuda, "device", return_value=nullcontext()))
+            exec(compile(ast.Module(body=[*helpers, launch_setup, loop], type_ignores=[]), str(SOURCE), "exec"), ns)
+        workers = {name for name in launch_threads if name.startswith("qwen-launch")}
+        assert len(workers) == int(threaded), launch_threads
+        assert not workers.intersection(t.name for t in threading.enumerate())
         if lookahead:
             assert train_stream.wait_stream.call_count >= 4
         if "--precise" in sys.argv:

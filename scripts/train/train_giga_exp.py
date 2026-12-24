@@ -2053,6 +2053,17 @@ def main(cleanup):
         else:
             logger.info("Text encoder running serially (CUDA CFG dropout)")
 
+    text_launcher = None
+    if cfg["training"].get("qwen_launch_thread", False):
+        from optimizations.qwen_launch import QwenLauncher
+        if (text_stream is None or tc.get("type") != "qwen3_5" or text_encoder.training
+                or not cfg["training"].get("sort_microbatches_by_cost", False)
+                or not cfg["training"].get("prefetch_sorted_first", False)):
+            raise ValueError("qwen_launch_thread requires frozen Qwen3.5 and sorted, precise text lookahead")
+        text_launcher = QwenLauncher(device, text_stream, text_encoder, encode_captions)
+        cleanup.callback(text_launcher.close)
+        logger.info("Qwen lookahead launch thread enabled")
+
     data_step_info.stream = data_stream
     progress = None
     if rank == 0 and not data_step_info.enabled:
@@ -2229,6 +2240,7 @@ def main(cleanup):
                 loss = loss + moe_aux_total
                 micro_moe_aux.append(moe_aux_total.detach())
             prepared_text = None
+            text_future = None
             if next_input is not None and next_input[0] is not None:
                 next_batch, next_cursor = next_input
                 # A cross-update lookahead may now belong to a later slot. Use it exactly once.
@@ -2237,12 +2249,12 @@ def main(cleanup):
                     upcoming = plan[micro_idx + 1]
                 if upcoming and upcoming.cached is not None:
                     prepared_text = upcoming.cached
+                elif text_launcher is not None and upcoming and text_launcher.can_submit(upcoming.tokens):
+                    text_future = text_launcher.submit(next_batch["captions"], next_cursor, upcoming.tokens)
                 else:
                     with torch.cuda.stream(text_stream):
                         prepared_text = encode_captions(next_batch["captions"], next_cursor,
                                                         upcoming.tokens if upcoming else None)
-            if next_requests is not None:
-                lookahead = next_requests, prepared_text, next_plan
             with monitor.phase("backward"), data_step_info.phase("backward"):
                 engine.backward(loss)
             # Gather on all ranks, only at the sampled accumulation boundary.
@@ -2252,6 +2264,14 @@ def main(cleanup):
             # Advance DeepSpeed's micro-step counter after every successful backward.
             with monitor.phase("optimizer"), data_step_info.phase("optimizer"):
                 engine.step()
+            # Join host submission before publishing lookahead or ending this
+            # update's metrics. GPU completion remains ordered by wait_stream
+            # at consumption. Propagate worker errors without retrying a batch.
+            if text_future is not None:
+                prepared_text = text_future.result()
+                text_future = None
+            if next_requests is not None:
+                lookahead = next_requests, prepared_text, next_plan
             if tar_usage is not None and not padding and not ref_args:
                 tar_usage.record_batch(batch)
             if sample_readout:
