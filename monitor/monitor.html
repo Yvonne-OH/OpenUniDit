@@ -49,25 +49,27 @@ ul{padding:0;list-style:none}
 .jump a:hover{background:rgba(118,118,128,.12);color:var(--ink)}
 /* 底部溜达的橘猫 */
 body{padding-bottom:48px}
-#catLane{position:fixed;left:0;right:0;bottom:0;height:46px;z-index:45;pointer-events:none;
-  background:linear-gradient(to top,rgba(120,120,130,.06),transparent);border-top:1px dashed var(--line)}
-#cat{position:absolute;bottom:1px;left:0;width:54px;height:46px;pointer-events:auto;cursor:pointer;will-change:transform}
+#catLane{position:fixed;left:0;right:0;bottom:0;height:48px;z-index:45;pointer-events:none;
+  background:var(--bg);border-top:1px dashed var(--line)}
+#cat{position:absolute;bottom:1px;left:0;width:60px;height:52px;pointer-events:auto;cursor:pointer;will-change:transform}
 #cat svg{width:100%;height:100%;display:block;overflow:visible}
-#cat .tail{transform-box:fill-box;transform-origin:100% 85%;animation:catTail 1.7s ease-in-out infinite}
-#cat .leg{transform-box:fill-box;transform-origin:top center;animation:catStep .42s ease-in-out infinite alternate}
-#cat .leg2,#cat .leg4{animation-direction:alternate-reverse}
+#cat .tail{transform-box:fill-box;transform-origin:100% 90%;animation:catTail 1.9s ease-in-out infinite}
+#cat .step{animation:catBob .42s ease-in-out infinite alternate}
+#cat .paw{transform-box:fill-box;transform-origin:center;animation:catPaw .42s ease-in-out infinite alternate}
+#cat .paw2,#cat .paw4{animation-direction:alternate-reverse}
 #cat .eye{transform-box:fill-box;transform-origin:center;animation:catBlink 4.6s infinite}
-#cat.pausing .leg{animation-play-state:paused}
-#cat.pausing .tail{animation-duration:3s}
-#catBubble{position:absolute;bottom:49px;left:50%;transform:translateX(-50%);white-space:nowrap;
+#cat.pausing .step,#cat.pausing .paw{animation-play-state:paused}
+#cat.pausing .tail{animation-duration:3.2s}
+#catBubble{position:absolute;bottom:55px;left:50%;transform:translateX(-50%);white-space:nowrap;
   background:var(--card);border:1px solid var(--line);border-radius:12px;padding:5px 10px;font-size:11.5px;
   color:var(--ink);box-shadow:var(--shadow);pointer-events:none}
 #catBubble[hidden]{display:none}
-@keyframes catTail{0%,100%{transform:rotate(-12deg)}50%{transform:rotate(15deg)}}
-@keyframes catStep{from{transform:rotate(-9deg)}to{transform:rotate(9deg)}}
+@keyframes catTail{0%,100%{transform:rotate(-11deg)}50%{transform:rotate(13deg)}}
+@keyframes catBob{from{transform:translateY(0)}to{transform:translateY(-1.4px)}}
+@keyframes catPaw{from{transform:translateY(0)}to{transform:translateY(-2.2px)}}
 @keyframes catBlink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.12)}}
-@media(prefers-reduced-motion:reduce){#cat .tail,#cat .leg,#cat .eye{animation:none!important}}
-@media(max-width:680px){#cat{width:44px;height:38px}#catLane{height:38px}body{padding-bottom:40px}}
+@media(prefers-reduced-motion:reduce){#cat .tail,#cat .step,#cat .paw,#cat .eye{animation:none!important}}
+@media(max-width:680px){#cat{width:48px;height:42px}#catLane{height:40px}body{padding-bottom:42px}}
 
 .top-r{margin-left:auto;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--sub)}
 #modelMascot{display:inline-flex;align-items:center;gap:7px;padding:3px 10px 3px 4px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-size:12px;box-shadow:var(--shadow)}
@@ -2903,26 +2905,38 @@ setInterval(()=>{
 
 <div id="catLane" aria-label="溜达的橘猫">
   <div id="cat" role="button" tabindex="0" title="点一下喵～">
-    <svg viewBox="0 0 64 56" aria-hidden="true">
-      <defs><linearGradient id="catG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffbc6b"/><stop offset="1" stop-color="#ee8d2e"/></linearGradient></defs>
-      <ellipse cx="32" cy="52" rx="20" ry="2.8" fill="#000" opacity=".12"/>
-      <path class="tail" d="M15 34c-9 0-13-8-9-14 2-3 6-3 7 0" fill="none" stroke="#e38226" stroke-width="5" stroke-linecap="round"/>
-      <rect class="leg leg2" x="17" y="36" width="6" height="14" rx="3" fill="#d97a20"/>
-      <rect class="leg leg4" x="41" y="36" width="6" height="14" rx="3" fill="#d97a20"/>
-      <ellipse cx="32" cy="32" rx="20" ry="12.5" fill="url(#catG)"/>
-      <path d="M26 21c-1 4 0 8 2 11M35 20c-1 4 0 9 2 12M43 23c-1 3 0 6 1 9" fill="none" stroke="#dd7c21" stroke-width="2.8" stroke-linecap="round" opacity=".75"/>
-      <rect class="leg leg1" x="23" y="36" width="6" height="14" rx="3" fill="url(#catG)"/>
-      <rect class="leg leg3" x="37" y="36" width="6" height="14" rx="3" fill="url(#catG)"/>
-      <path d="M40 16l-1-9 8 5zM54 14l5-8 4 10z" fill="#f5a347"/>
-      <path d="M41 15l-.5-5 4 3zM55 13l3-4 1.5 5z" fill="#ffb3bc"/>
-      <circle cx="49" cy="24" r="12" fill="url(#catG)"/>
-      <path d="M43 16c2-2 6-2 8-1" fill="none" stroke="#dd7c21" stroke-width="2" stroke-linecap="round"/>
-      <circle class="eye" cx="45" cy="23" r="1.9" fill="#25201d"/><circle class="eye" cx="54" cy="23" r="1.9" fill="#25201d"/>
-      <circle cx="45.6" cy="22.4" r=".6" fill="#fff"/><circle cx="54.6" cy="22.4" r=".6" fill="#fff"/>
-      <ellipse cx="41" cy="26.5" rx="2.2" ry="1.3" fill="#ff8f9c" opacity=".55"/><ellipse cx="57" cy="26.5" rx="2.2" ry="1.3" fill="#ff8f9c" opacity=".55"/>
-      <path d="M49 26.5l2 1.5-2 1.5-2-1.5z" fill="#ff8696"/>
-      <path d="M49 29.5c-1.2 1.5-2.8 1.5-3.6.4M49 29.5c1.2 1.5 2.8 1.5 3.6.4" fill="none" stroke="#7a4214" stroke-width="1.1" stroke-linecap="round"/>
-      <path d="M39 26l-5-1M39 28l-5 1M59 26l5-1M59 28l5 1" fill="none" stroke="#7a4214" stroke-width="1" stroke-linecap="round"/>
+    <svg viewBox="0 0 72 64" aria-hidden="true">
+      <defs>
+        <linearGradient id="catBody" x1="0" y1="0" x2=".3" y2="1"><stop offset="0" stop-color="#ffd9a8"/><stop offset="1" stop-color="#f0a260"/></linearGradient>
+        <linearGradient id="catHead" x1="0" y1="0" x2=".4" y2="1"><stop offset="0" stop-color="#ffe0b6"/><stop offset="1" stop-color="#f4a865"/></linearGradient>
+      </defs>
+      <ellipse cx="36" cy="59.5" rx="17" ry="2.6" fill="#000" opacity=".1"/>
+      <path class="tail" d="M20 44C9 45 5 36 10 28c3-4 8-4 9 0" fill="none" stroke="url(#catBody)" stroke-width="7" stroke-linecap="round"/>
+      <g class="step">
+        <ellipse class="paw paw2" cx="27" cy="54" rx="4.6" ry="3.3" fill="#df9152"/>
+        <ellipse class="paw paw4" cx="46" cy="54" rx="4.6" ry="3.3" fill="#df9152"/>
+        <ellipse cx="34" cy="44" rx="16.5" ry="12.5" fill="url(#catBody)"/>
+        <ellipse cx="37" cy="47.5" rx="10.5" ry="6.5" fill="#fff4e6" opacity=".85"/>
+        <path d="M27 34c-1.2 4 0 7.5 2 10M35 32.5c-1 3.8 0 7 1.6 9.5" fill="none" stroke="#e38d49" stroke-width="2.4" stroke-linecap="round" opacity=".65"/>
+        <ellipse class="paw paw1" cx="33" cy="54.5" rx="4.8" ry="3.4" fill="url(#catBody)"/>
+        <ellipse class="paw paw3" cx="51" cy="54.5" rx="4.8" ry="3.4" fill="url(#catBody)"/>
+        <path d="M32 19c-2.5-6-1.5-10.5 1.8-11.2 3.2-.7 6.6 3 8 7.2z" fill="url(#catHead)"/>
+        <path d="M52 15c1.5-6.5 4.8-10 7.8-9.2 3 .8 3.2 5.6 1 10.7z" fill="url(#catHead)"/>
+        <path d="M33.5 17.5c-1.3-3.8-.8-6.4.9-6.8 1.7-.4 3.7 1.7 4.8 4.5zM54 14.3c1-4 2.7-6.2 4.2-5.7 1.5.5 1.6 3.3.4 6.4z" fill="#ffb7c2" opacity=".9"/>
+        <circle cx="44" cy="28" r="16" fill="url(#catHead)"/>
+        <ellipse cx="38" cy="19" rx="6" ry="2.6" fill="#fff" opacity=".28" transform="rotate(-18 38 19)"/>
+        <path d="M40.5 14c.8 2.8 1.8 4.6 3 5.8M47.5 13.5c-.3 2.8-1.2 4.8-2.4 6" fill="none" stroke="#e38d49" stroke-width="2.3" stroke-linecap="round" opacity=".65"/>
+        <path d="M29.5 27c2.2.4 3.6 1 4.6 1.8M29.8 31c2 .1 3.2.4 4.2.9M58.5 27c-2.2.4-3.6 1-4.6 1.8M58.2 31c-2 .1-3.2.4-4.2.9" fill="none" stroke="#e38d49" stroke-width="1.8" stroke-linecap="round" opacity=".6"/>
+        <ellipse class="eye" cx="39" cy="28" rx="2.9" ry="3.5" fill="#3b2418"/>
+        <ellipse class="eye" cx="50" cy="28" rx="2.9" ry="3.5" fill="#3b2418"/>
+        <circle cx="40" cy="26.6" r="1.1" fill="#fff"/><circle cx="51" cy="26.6" r="1.1" fill="#fff"/>
+        <circle cx="38.2" cy="29.5" r=".5" fill="#fff" opacity=".8"/><circle cx="49.2" cy="29.5" r=".5" fill="#fff" opacity=".8"/>
+        <ellipse cx="33.5" cy="32.5" rx="3.4" ry="2" fill="#ff98a6" opacity=".48"/>
+        <ellipse cx="55.5" cy="32.5" rx="3.4" ry="2" fill="#ff98a6" opacity=".48"/>
+        <path d="M44.5 31.4l1.9 1.3-1.9 1.3-1.9-1.3z" fill="#ff8395"/>
+        <path d="M44.5 34c-1.1 1.6-2.7 1.6-3.5.4M44.5 34c1.1 1.6 2.7 1.6 3.5.4" fill="none" stroke="#8a522a" stroke-width="1.2" stroke-linecap="round"/>
+        <path d="M32.5 29.5l-3.5-.8M32.5 32l-3.5.6M56 29.5l3.5-.8M56 32l3.5.6" fill="none" stroke="#a86a3d" stroke-width=".9" stroke-linecap="round" opacity=".55"/>
+      </g>
     </svg>
     <span id="catBubble" hidden></span>
   </div>
