@@ -1689,7 +1689,7 @@ function render(){
     (info.history||[]).filter(b=>b.step>=info.history_resume+900&&b.step<=info.history_end&&
       b.mu?.length===10&&b.mu.every(Number.isFinite)).map(b=>({step:b.step,buckets:b.mu.map(mu=>({mu}))})):[];
   // 新会话有效窗口足够后默认只画当前会话，避免跨会话空档把趋势与热力图拉散
-  if(sigmaScopeAuto&&current.length>=12&&history.length) sigmaScope='now';
+  if(sigmaScopeAuto&&current.length>=6&&history.length) sigmaScope='now';
   const prior=sigmaScope==='all'?history:[];
   const relative=prior.concat(current);
   const scope=$('#sigmaScope');
