@@ -48,6 +48,9 @@ ul{padding:0;list-style:none}
 .jump a{font-size:12.5px;color:var(--sub);padding:4px 10px;border-radius:8px}
 .jump a:hover{background:rgba(118,118,128,.12);color:var(--ink)}
 .top-r{margin-left:auto;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--sub)}
+#modelMascot{display:inline-flex;align-items:center;gap:7px;padding:3px 10px 3px 4px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-size:12px;box-shadow:var(--shadow)}
+#modelMascot .mAv{width:32px;height:32px;border-radius:50%;overflow:hidden;flex:none;display:block}
+#modelMascot .mName{font-weight:600;white-space:nowrap}
 .btn{font:inherit;font-size:12px;font-weight:500;color:var(--blue);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:5px 13px;cursor:pointer;min-height:32px}
 .btn:hover{border-color:var(--blue)}
 
@@ -552,6 +555,9 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
     <div class="tabs" id="theme" role="group" aria-label="页面主题"><button type="button" data-theme="light">浅色</button><button type="button" data-theme="dark">深色</button></div>
     <span id="updTime">加载中…</span>
     <button class="btn" id="btnRefresh" type="button">立即刷新</button>
+    <div id="modelMascot" title="Agent 模型形象" aria-label="当前 Agent 模型形象">
+      <span class="mAv" id="mAv"></span><span class="mName" id="mName">浑圆</span>
+    </div>
   </div>
 </div></header>
 
@@ -1526,6 +1532,7 @@ function renderSources(c,io){
 
 function renderHead(){
   if(!D) return;
+  renderMascot();
   const n=D.now,c=D.cur,p=D.prev,j=D.job;
   $('#jobTitle').textContent=`${j.alias} · ${j.mode}`;
   $('#jobName').textContent=j.name;
@@ -2726,6 +2733,137 @@ function applyTheme(theme,manual){
 $$('#theme button').forEach(b=>b.onclick=()=>applyTheme(b.dataset.theme,true));
 systemTheme.addEventListener('change',e=>{if(!window.themeChoice)applyTheme(e.matches?'dark':'light')});
 applyTheme(document.documentElement.dataset.theme);
+
+/* 右上角模型卡通形象：按 agent 型号自动匹配 VLM 家族，腾讯混元使用官方标志 */
+const MODEL_FAMILIES=[
+  {test:/(hunyuan|hy[-_]?\d|tencent|yuanbao|浑元|混元)/i,key:'hunyuan',name:'浑圆',family:'腾讯混元',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <ellipse cx="20" cy="59" rx="5.5" ry="3" fill="#0044b8"/><ellipse cx="44" cy="59" rx="5.5" ry="3" fill="#0044b8"/>
+    <g transform="translate(6 5) scale(1.13)">
+      <circle cx="23" cy="23" r="23" fill="#0055e9"/>
+      <path d="M23 0q1.49.001 2.929.184a11.86 11.86 0 0 1-2.699 23.353l-.23.002c-5.73 0-10.047 4.176-10.645 9.794-.428 3.998.676 8.456 4.297 11.78C7.038 42.358 0 33.5 0 23 0 10.298 10.298 0 23 0" fill="#a8dff5"/>
+      <path d="M10.132 9.583a4.673 4.673 0 0 1 1.307 6.479c-7.594 11.435-6.162 20.59 5.075 29.01C6.969 42.274 0 33.45 0 23c0-3.425.748-6.674 2.09-9.595a49 49 0 0 1 1.565-2.513 4.673 4.673 0 0 1 6.477-1.309" fill="#0055e9"/>
+      <path d="M24.879.077q.783.061 1.552.178c1.118.203 2.141.487 2.948.843 12.723 5.61 15.467 19.267 3.35 29.98a7.906 7.906 0 0 1-11.158-.685c-2.895-3.27-2.492-8.02.684-11.16 1.644-1.625 5.957-2.343 7.753-4.678C32.417 11.423 34.075 3.038 25.172.17z" fill="#00bcff"/>
+      <path d="M25.929.184A11.858 11.858 0 0 1 23 23.539a11 11 0 0 0-3.277.488c.281-1.734 1.14-3.419 2.532-4.793 1.644-1.626 5.957-2.344 7.753-4.679 2.434-3.164 4.101-11.7-5.13-14.478q.53.04 1.05.107" fill="#ececee"/>
+    </g>
+    <circle cx="26" cy="36" r="3" fill="#0b1c3d" stroke="#fff" stroke-width="1"/><circle cx="38" cy="36" r="3" fill="#0b1c3d" stroke="#fff" stroke-width="1"/>
+    <circle cx="27" cy="35" r=".9" fill="#fff"/><circle cx="39" cy="35" r=".9" fill="#fff"/>
+    <path d="M28.5 42c2 2 5 2 7 0" fill="none" stroke="#0b1c3d" stroke-width="2.2" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(deepseek|ds[-_]?\d|ds-)/i,key:'ds',name:'小鲸',family:'DeepSeek',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6e9bff"/><stop offset="1" stop-color="#2649c8"/></linearGradient></defs>
+    <path d="M33 13V7M29 14l-3-4M37 14l3-4" fill="none" stroke="#7dd3fc" stroke-width="2.6" stroke-linecap="round"/>
+    <path d="M13 39c-5-3-9-9-8-12 4-1 9 2 12 7" fill="#355fd6"/>
+    <path d="M10 41c0-12 10-20 23-20 13 0 21 8 21 18 0 9-8 15-20 15-15 0-24-5-24-13z" fill="url(#${id}g)"/>
+    <path d="M14 46c4 6 12 8 20 8 8 0 14-3 16-7-5 2-11 3-18 3-8 0-14-2-18-4z" fill="#d6e6ff" opacity=".9"/>
+    <ellipse cx="22" cy="30" rx="6" ry="3" fill="#fff" opacity=".28" transform="rotate(-18 22 30)"/>
+    <circle cx="43" cy="35" r="2.9" fill="#10203c"/><circle cx="44" cy="34" r="1" fill="#fff"/>
+    <ellipse cx="49" cy="40" rx="2.8" ry="1.6" fill="#ff9daa" opacity=".55"/>
+    <path d="M46 44c2 1.6 4.6 1.6 6.6 0" fill="none" stroke="#10203c" stroke-width="2.1" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(gpt|openai|chatgpt|o[134](?:-|\b))/i,key:'gpt',name:'花花',family:'GPT · OpenAI',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4ee0b0"/><stop offset="1" stop-color="#0b8a6b"/></linearGradient></defs>
+    <g transform="translate(32 32)" fill="url(#${id}g)">
+      <rect x="-4.5" y="-27" width="9" height="21" rx="4.5"/><rect x="-4.5" y="-27" width="9" height="21" rx="4.5" transform="rotate(60)"/>
+      <rect x="-4.5" y="-27" width="9" height="21" rx="4.5" transform="rotate(120)"/><rect x="-4.5" y="-27" width="9" height="21" rx="4.5" transform="rotate(180)"/>
+      <rect x="-4.5" y="-27" width="9" height="21" rx="4.5" transform="rotate(240)"/><rect x="-4.5" y="-27" width="9" height="21" rx="4.5" transform="rotate(300)"/>
+    </g>
+    <circle cx="32" cy="32" r="12.5" fill="#eafff8"/>
+    <circle cx="28" cy="30" r="2.2" fill="#0b3d32"/><circle cx="36" cy="30" r="2.2" fill="#0b3d32"/>
+    <circle cx="28.7" cy="29.3" r=".8" fill="#fff"/><circle cx="36.7" cy="29.3" r=".8" fill="#fff"/>
+    <path d="M28.5 35.5c2 2.2 5 2.2 7 0" fill="none" stroke="#0b3d32" stroke-width="2" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(qwen|通义|tongyi|alibaba)/i,key:'qwen',name:'千问',family:'Qwen · 通义',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ad8bff"/><stop offset="1" stop-color="#5b4bdb"/></linearGradient></defs>
+    <path d="M15 48c-5.5 0-9-3.8-9-8.5 0-4.2 2.8-7.7 6.8-8.7C14.2 22 21.2 16 30.5 16c9.5 0 17.2 6.4 18.4 15 4.2 1 7.1 4.4 7.1 8.6 0 4.8-3.7 8.4-9 8.4z" fill="url(#${id}g)"/>
+    <ellipse cx="20" cy="27" rx="5" ry="2.6" fill="#fff" opacity=".28" transform="rotate(-22 20 27)"/>
+    <circle cx="25" cy="37" r="2.7" fill="#1e1640"/><circle cx="39" cy="37" r="2.7" fill="#1e1640"/>
+    <circle cx="25.8" cy="36.2" r=".85" fill="#fff"/><circle cx="39.8" cy="36.2" r=".85" fill="#fff"/>
+    <path d="M28 42.5c2.2 2.2 5.8 2.2 8 0" fill="none" stroke="#1e1640" stroke-width="2" stroke-linecap="round"/>
+    <text x="32" y="28" text-anchor="middle" font-size="9" font-weight="800" fill="#fff" opacity=".8" font-family="system-ui,sans-serif">Q</text>
+  </svg>`},
+  {test:/(claude|anthropic)/i,key:'claude',name:'Claude',family:'Claude · Anthropic',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <g transform="translate(32 32)" fill="#d97757">
+      <rect x="-4" y="-26" width="8" height="52" rx="4"/><rect x="-4" y="-26" width="8" height="52" rx="4" transform="rotate(60)"/>
+      <rect x="-4" y="-26" width="8" height="52" rx="4" transform="rotate(120)"/>
+    </g>
+    <circle cx="32" cy="32" r="13" fill="#fbe9df"/>
+    <circle cx="28" cy="30" r="2.2" fill="#46241a"/><circle cx="36" cy="30" r="2.2" fill="#46241a"/>
+    <circle cx="28.7" cy="29.3" r=".8" fill="#fff"/><circle cx="36.7" cy="29.3" r=".8" fill="#fff"/>
+    <path d="M28.5 35.5c2 2.2 5 2.2 7 0" fill="none" stroke="#46241a" stroke-width="2" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(gemini|gemma|google)/i,key:'gemini',name:'双子',family:'Gemini · Google',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4285f4"/><stop offset=".55" stop-color="#9b72cb"/><stop offset="1" stop-color="#d96570"/></linearGradient></defs>
+    <path d="M32 5c2.2 15.6 9.4 22.8 25 25-15.6 2.2-22.8 9.4-25 25-2.2-15.6-9.4-22.8-25-25 15.6-2.2 22.8-9.4 25-25z" fill="url(#${id}g)"/>
+    <circle cx="27.5" cy="32" r="2.2" fill="#1b1736"/><circle cx="36.5" cy="32" r="2.2" fill="#1b1736"/>
+    <circle cx="28.2" cy="31.3" r=".8" fill="#fff"/><circle cx="37.2" cy="31.3" r=".8" fill="#fff"/>
+    <path d="M28.5 37.5c2 2 5 2 7 0" fill="none" stroke="#1b1736" stroke-width="1.9" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(glm|zhipu|chatglm|智谱)/i,key:'glm',name:'智谱',family:'GLM · 智谱',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b9dff"/><stop offset="1" stop-color="#2347c4"/></linearGradient></defs>
+    <rect x="8" y="9" width="48" height="46" rx="15" fill="url(#${id}g)"/>
+    <path d="M21 20h22l-14 13h14" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/>
+    <circle cx="25" cy="42" r="2.4" fill="#0b1c3d"/><circle cx="39" cy="42" r="2.4" fill="#0b1c3d"/>
+    <path d="M28 47.5c2 2 6 2 8 0" fill="none" stroke="#0b1c3d" stroke-width="2" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(kimi|moonshot|月之暗面)/i,key:'kimi',name:'Kimi',family:'Kimi · Moonshot',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a6cf7"/><stop offset="1" stop-color="#171b36"/></linearGradient></defs>
+    <path d="M44 9c-13 0-24 10-24 23s11 23 24 23c4 0 8-1 11-3-6 1-12-1-16-6-5-6-5-15 0-21 4-5 10-7 16-6-3-7-7-10-11-10z" fill="url(#${id}g)"/>
+    <circle cx="35" cy="29" r="2.4" fill="#fff"/><circle cx="44" cy="29" r="2.4" fill="#fff"/>
+    <path d="M36 36c2 2 5 2 7 0" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="50" cy="16" r="2" fill="#ffd166"/>
+  </svg>`},
+  {test:/(doubao|豆包|seed|bytedance)/i,key:'doubao',name:'豆包',family:'Doubao · 字节',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5bd6c0"/><stop offset="1" stop-color="#1e6bd6"/></linearGradient></defs>
+    <path d="M32 8c12 0 20 9 20 22s-8 26-20 26S12 43 12 30 20 8 32 8z" fill="url(#${id}g)"/>
+    <ellipse cx="23" cy="22" rx="6" ry="3" fill="#fff" opacity=".3" transform="rotate(-28 23 22)"/>
+    <circle cx="25" cy="33" r="2.7" fill="#0b2433"/><circle cx="39" cy="33" r="2.7" fill="#0b2433"/>
+    <circle cx="25.8" cy="32.2" r=".85" fill="#fff"/><circle cx="39.8" cy="32.2" r=".85" fill="#fff"/>
+    <path d="M28 39c2.4 2.3 5.6 2.3 8 0" fill="none" stroke="#0b2433" stroke-width="2" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(llama|meta)/i,key:'llama',name:'Llama',family:'Llama · Meta',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8b9bff"/><stop offset="1" stop-color="#4f5bd5"/></linearGradient></defs>
+    <ellipse cx="22" cy="13" rx="4.5" ry="10" fill="#6b7ce8" transform="rotate(-12 22 13)"/><ellipse cx="42" cy="13" rx="4.5" ry="10" fill="#6b7ce8" transform="rotate(12 42 13)"/>
+    <ellipse cx="32" cy="37" rx="20" ry="18" fill="url(#${id}g)"/>
+    <ellipse cx="32" cy="44" rx="10" ry="7" fill="#e8ecff" opacity=".9"/>
+    <circle cx="25" cy="34" r="2.7" fill="#161c40"/><circle cx="39" cy="34" r="2.7" fill="#161c40"/>
+    <circle cx="25.8" cy="33.2" r=".85" fill="#fff"/><circle cx="39.8" cy="33.2" r=".85" fill="#fff"/>
+    <path d="M29 40c1.8 1.8 4.2 1.8 6 0" fill="none" stroke="#161c40" stroke-width="2" stroke-linecap="round"/>
+  </svg>`},
+  {test:/(mistral)/i,key:'mistral',name:'Mistral',family:'Mistral',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <g transform="translate(32 32)" fill="#f97316">
+      <rect x="-4" y="-24" width="8" height="48" rx="2"/><rect x="-4" y="-24" width="8" height="48" rx="2" transform="rotate(45)"/>
+      <rect x="-4" y="-24" width="8" height="48" rx="2" transform="rotate(90)"/><rect x="-4" y="-24" width="8" height="48" rx="2" transform="rotate(135)"/>
+    </g>
+    <circle cx="32" cy="32" r="12" fill="#fff4e8"/>
+    <circle cx="28" cy="30" r="2.1" fill="#5a2300"/><circle cx="36" cy="30" r="2.1" fill="#5a2300"/>
+    <path d="M28.5 35.5c2 2 5 2 7 0" fill="none" stroke="#5a2300" stroke-width="2" stroke-linecap="round"/>
+  </svg>`}
+];
+function mascotOf(model){
+  const s=String(model||'');
+  const hit=MODEL_FAMILIES.find(f=>f.test.test(s));
+  if(hit)return hit;
+  let h=0;for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;
+  const hue=h%360, tag=(s.match(/[A-Za-z0-9]/g)||[]).slice(0,2).join('').toUpperCase()||'AI';
+  return {key:'other',name:tag,family:s||'未知模型',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${hue} 80% 68%)"/><stop offset="1" stop-color="hsl(${hue} 70% 46%)"/></linearGradient></defs>
+    <ellipse cx="32" cy="34" rx="23" ry="21" fill="url(#${id}g)"/>
+    <circle cx="25" cy="32" r="2.8" fill="#10203c"/><circle cx="39" cy="32" r="2.8" fill="#10203c"/>
+    <circle cx="25.8" cy="31.2" r=".85" fill="#fff"/><circle cx="39.8" cy="31.2" r=".85" fill="#fff"/>
+    <path d="M28 38c2.4 2.4 5.6 2.4 8 0" fill="none" stroke="#10203c" stroke-width="2" stroke-linecap="round"/>
+    <text x="32" y="51" text-anchor="middle" font-size="8" font-weight="800" fill="#fff" opacity=".85" font-family="system-ui,sans-serif">${esc(tag)}</text>
+  </svg>`};
+}
+function renderMascot(){
+  const query=new URLSearchParams(location.search).get('model');
+  const model=query||D?.agent_model||'hy4-flash-free';
+  const m=mascotOf(model),el=$('#modelMascot');
+  if(!el)return;
+  $('#mAv').innerHTML=m.svg('mav');
+  $('#mName').textContent=m.name;
+  el.title=`Agent 模型：${model} · ${m.family}`;
+  el.dataset.model=model;
+}
 
 startLive();
 load();

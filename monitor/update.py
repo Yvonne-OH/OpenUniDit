@@ -39,6 +39,15 @@ OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(OUT_DIR, "data")
 VAL_DIR = os.path.join(DATA_DIR, "val")
 
+def agent_model():
+    """读取当前 agent 的型号标识，右上角卡通形象据此自动匹配。"""
+    path = os.path.join(DATA_DIR, "agent_model")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
 CONFIG_PATH = "/home/jovyan/pfs/users/zhanqian.wu/code/model_exp/configs/stage_1_5b_qwen35_9b_tar.yaml"
 
 # 验证图：最近几个 step 参与展示
@@ -1482,6 +1491,7 @@ def main():
                             + ("/runs/" + jm["swan_run"] if jm["swan_run"] else ""),
         },
         **summary,
+        "agent_model": agent_model(),
         "observed_at": observed,
         "session_key": key,
         "series": {"loss": loss_series(loss), "loss_chain": loss_chain, "io": series_downsample(io)},
