@@ -1003,7 +1003,7 @@ function startLive(){
   setInterval(()=>pollLive(),4000);
   setInterval(()=>{if(!document.hidden)tick()},1000);
 }
-let D=null, s0=null, sigmaView='rel', sigmaScope='all', lossView='all';
+let D=null, s0=null, sigmaView='rel', sigmaScope='all', sigmaScopeAuto=true, lossView='all';
 const fmt=(v,d=2)=>(v===null||v===undefined||Number.isNaN(v))?'—':Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 const fmtInt=v=>(v===null||v===undefined)?'—':Number(v).toLocaleString('en-US');
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -1688,13 +1688,15 @@ function render(){
   const history=baseline&&historical&&Number.isInteger(resume)&&Number.isInteger(info.history_resume)&&info.history_end<=resume?
     (info.history||[]).filter(b=>b.step>=info.history_resume+900&&b.step<=info.history_end&&
       b.mu?.length===10&&b.mu.every(Number.isFinite)).map(b=>({step:b.step,buckets:b.mu.map(mu=>({mu}))})):[];
+  // 新会话有效窗口足够后默认只画当前会话，避免跨会话空档把趋势与热力图拉散
+  if(sigmaScopeAuto&&current.length>=12&&history.length) sigmaScope='now';
   const prior=sigmaScope==='all'?history:[];
   const relative=prior.concat(current);
   const scope=$('#sigmaScope');
   scope.hidden=!SG.length||!history.length;
   $$('#sigmaScope button').forEach(b=>{
     b.setAttribute('aria-pressed',String(b.dataset.range===sigmaScope));
-    b.onclick=()=>{sigmaScope=b.dataset.range;renderSigma()};
+    b.onclick=()=>{sigmaScopeAuto=false;sigmaScope=b.dataset.range;renderSigma()};
   });
   const phase=step=>prior.length&&step<=info.history_end?source:D.job.alias;
   const waiting=cutoff===null?'等待确认会话起点。':'已排除本会话前 800 步，等待 step '+fmtInt(cutoff)+' 之后的首个完整窗口。';
@@ -1762,7 +1764,8 @@ function render(){
         o.groups=xs.map(phase);
         o.xlabel=step=>esc(phase(step))+' · step '+fmtInt(step);
         if(full&&current.length){
-          o.regions=[{x0:prior.at(-1).step,x1:current[0].step,color:cssVar('--sub'),op:.08,label:'恢复后跳过 800 步'}];
+          o.regions=[{x0:prior.at(-1).step,x1:current[0].step,color:cssVar('--sub'),op:.08,
+            label:current[0].step-prior.at(-1).step>2000?'跨会话空档 · 每次恢复后跳过 800 步':'恢复后跳过 800 步'}];
         }
         if(!historical&&xs.includes(baseline.step)){
           o.anchorIndex=xs.indexOf(baseline.step);
@@ -2645,7 +2648,7 @@ function resetSession(){
   hideNodeTools();
   for(const el of $$('.chart,#sigmaTable,#lossLegend,#nodeGrid,#heatMeta,#sigmaWinMeta,#lossNote,#lossSub,#sigMeanMeta,#chSigmaHeat,#sigmaLegend,#lossMeta,#sigmaMeta,#memTable,#clusterStats,#fixedGal,#validGal'))el.replaceChildren();
   for(const btn of $$('#lossTabs button,#sigmaTabs button'))btn.onclick=null;
-  lossView='all';sigmaView='rel';sigmaScope='all';$('#sigmaScope').hidden=true;
+  lossView='all';sigmaView='rel';sigmaScope='all';sigmaScopeAuto=true;$('#sigmaScope').hidden=true;
   $('#sampleNotes').hidden=true;$('#computeNotes').hidden=true;
   tip.style.display='none';
   if($('#lb').dataset.open==='true')closeLb();
