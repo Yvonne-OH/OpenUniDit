@@ -37,6 +37,7 @@ from optimizations.ready_data_stream import (ReadyDataStream, REQUEST_KEY,
     select_data_state)
 from optimizations.mhc_monitoring import TrainingMonitor
 from optimizations.sigma_monitoring import SigmaMonitor
+from optimizations.timestep_sampling import TrainingSigmaSampler
 
 SOURCE = Path(os.environ.get('GIGA_TRAIN_SOURCE', ROOT/'scripts/train/train_giga_exp.py'))
 TREE = ast.parse(SOURCE.read_text())
@@ -191,6 +192,11 @@ def main():
             'scheduler':{'shift':3},'validation':{'enabled':False},
             'monitoring':{'enabled':True,'every_n_steps':2,
                           'sigma':{'enabled':True,'every_n_steps':2,'tensor_every_n_steps':1}}}
+        if "--logit-normal" in sys.argv:
+            # One target token: 6 * (1/16)**0.25 = 3, hence sigma = .75 at z = 0.
+            cfg["scheduler"].update(timestep_sampling="logit_normal", shift=6.0, logit_std=1.5,
+                                    dynamic_shift=True, shift_reference_tokens=16)
+        ns["sigma_sampler"] = TrainingSigmaSampler(cfg["scheduler"])
         monitor=InspectMonitor(cfg,model);payloads=[];valid=[];requested=[];lr_steps=[]
         actual_next,actual_lr=ns['next_training_batch'],ns['set_lr']
         def tracked_next(data_stream,device,logger,step,micro,pending=None,**kwargs):
@@ -258,7 +264,10 @@ def main():
         ns.update(encode_text=tracked_encode, text_launcher=None)
         with ExitStack() as patches:
             ns["cleanup"] = patches
-            patches.enter_context(patch.object(torch, "rand", side_effect=fixed_sigma))
+            if "--logit-normal" in sys.argv:
+                patches.enter_context(patch.object(torch, "randn", side_effect=torch.zeros))
+            else:
+                patches.enter_context(patch.object(torch, "rand", side_effect=fixed_sigma))
             if lookahead:
                 patches.enter_context(patch.object(torch.cuda, "stream", return_value=nullcontext()))
                 patches.enter_context(patch.object(torch.cuda, "current_stream", return_value=train_stream))

@@ -508,6 +508,8 @@ def run_deepspeed_loop():
     stream = ToyStream()
     from optimizations.mhc_monitoring import TrainingMonitor
     from optimizations.sigma_monitoring import SigmaMonitor
+    from optimizations.timestep_sampling import TrainingSigmaSampler
+    ns["sigma_sampler"] = TrainingSigmaSampler(cfg["scheduler"])
     ns["sigma_monitor"] = SigmaMonitor(cfg, device)
     ns.update(monitor=TrainingMonitor(cfg, device, engine.module, mhc_enabled=False),
               engine=engine, ds_optimizer=ds_optimizer, client_optimizer=optimizer, tar_usage=None,

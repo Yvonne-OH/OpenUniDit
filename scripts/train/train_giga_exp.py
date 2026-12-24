@@ -43,6 +43,7 @@ from models.wan5b_single_stream import Wan5BSingleStream
 from models.model_factory import build_diffusion_model, mhc_config
 from optimizations.mhc_monitoring import TrainingMonitor
 from optimizations.sigma_monitoring import SigmaMonitor
+from optimizations.timestep_sampling import TrainingSigmaSampler
 from optimizations.distributed_backend import backend_name, validate_backend, FSDP2Engine, validation_context
 from optimizations.training_profiler import TrainingProfiler
 from optimizations.mhc_readout_monitoring import capture_readout_before_step, readout_update_metrics
@@ -1548,6 +1549,7 @@ def main(cleanup):
     # 开启 TF32: Tensor Core matmul 加速 fp32 计算 (2026-11-25 实测 GPU 功率仅 50%)
     torch.set_float32_matmul_precision("high")
     cfg = yaml.safe_load((ROOT / args.config).read_text()) if not Path(args.config).is_absolute() else yaml.safe_load(Path(args.config).read_text())
+    sigma_sampler = TrainingSigmaSampler(cfg["scheduler"])
     from optimizations.training_gc import TrainingGC
     gc_policy = TrainingGC(cfg["training"].get("manual_gc_interval", 0))
     cleanup.callback(gc_policy.close)
@@ -2021,8 +2023,7 @@ def main(cleanup):
         return pixels, latents, ref_args
 
     def diffusion_draws(latents):
-        sigma = torch.rand(latents.shape[0], device=device)
-        sigma = sigma * cfg["scheduler"]["shift"] / (1 + (cfg["scheduler"]["shift"] - 1) * sigma)
+        sigma = sigma_sampler(latents, engine.module.patch_size)
         noise = torch.randn_like(latents)
         return sigma, noise
 

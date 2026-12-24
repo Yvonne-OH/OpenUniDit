@@ -93,9 +93,14 @@ components:
 scheduler:
   type: flow_matching
   num_train_timesteps: 1000
-  shift: 3.0
-  timestep_sampling: uniform
-  validation_shift: 3.0
+  # 训练默认保持 uniform + 固定 shift。试验组合可改为 logit_normal、shift: 2.5、dynamic_shift: true。
+  timestep_sampling: uniform  # uniform | logit_normal
+  shift: 3.0  # 基准 shift，logit_normal 的均值参数为 ln(有效 shift)，无需再做一次偏移
+  logit_std: 1.5  # 仅对 logit_normal 生效
+  dynamic_shift: false  # 两种采样都可独立开启，按每张目标图的 latent patch 数 N 调节
+  shift_reference_tokens: 1024  # 512²，VAE 空间压缩 16，patch_size=[1,1,1]
+  shift_exponent: 0.25  # 有效 shift = shift * (N / shift_reference_tokens) ** shift_exponent
+  validation_shift: 3.0  # 验证与推理仍使用固定值
 
 dataset:
   dataset_type: tar_parquet
