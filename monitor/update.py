@@ -1150,6 +1150,24 @@ def compute_summary(parts, io):
                     if row["t"] <= os.path.getmtime(weights) <= stamp:
                         result.update(saved=step, save_seconds=round(stamp-row["t"], 2))
                         break
+        # 最近一次完整落盘的 checkpoint（weights 与 EMA 文件都在），给出可复制的完整路径。
+        ck = os.path.join(EXP_ROOT, "checkpoints")
+        try:
+            complete = []
+            for fn in os.listdir(os.path.join(ck, "weights")):
+                m = re.fullmatch(r"step-(\d+)\.safetensors", fn)
+                if m and os.path.isfile(os.path.join(ck, "ema", fn)):
+                    complete.append(int(m.group(1)))
+            if complete:
+                last = max(complete)
+                name = f"step-{last:08d}.safetensors"
+                result["saved"] = last
+                result["saved_path"] = os.path.join(ck, "ema", name)
+                result["saved_ema"] = os.path.join(ck, "ema", name)
+                result["saved_weights"] = os.path.join(ck, "weights", name)
+                result["saved_state"] = os.path.join(ck, "state", f"step-{last}")
+        except OSError:
+            pass
         gpu = 0
         boundary = 0
         for path, meta, end, records in parts:
