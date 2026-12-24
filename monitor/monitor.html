@@ -227,6 +227,9 @@ section+section{margin-top:30px}
 .perfGroup .sec h3{font-size:17px;letter-spacing:-.2px}
 .perfGroup h4{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;font-size:15px;line-height:1.4;overflow-wrap:anywhere}
 .perfGroup h4 em{color:var(--sub);font-size:12.5px;font-weight:400;font-style:normal}
+.pstats{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.pstats .mf{flex:1 1 135px}
+.legend b{font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums}
 .sec,h3,.legend,.barlabels,.chips,.tabs{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
 .sec{margin-bottom:12px;align-items:baseline}
 h2{font-size:22px;letter-spacing:-.4px}
@@ -759,26 +762,30 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
       <div class="grid g2">
         <div class="card">
           <h4>吞吐 <em>samples/s · 近 5 步抽样 + 末 200 步原值</em></h4>
+          <div class="pstats" id="tputStats"></div>
           <div class="chart" id="chTput"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--greenb)"></i>实时吞吐</span><span class="tail">每步全局 4,096 样本</span></div>
+          <div class="legend"><span><i class="sw ln" style="background:var(--greenb)"></i>实时吞吐趋势</span><span><i class="sw ln" style="background:var(--greenb);opacity:.4"></i>原始采样</span><span class="tail">每步全局 4,096 样本</span></div>
         </div>
         <div class="card">
           <h4>步时 <em>DATA_IO 时间差 · 秒</em></h4>
+          <div class="pstats" id="dtStats"></div>
           <div class="chart" id="chDt"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--indigo)"></i>单步墙钟间隔</span><span><i class="sw" style="background:var(--sub2)"></i>近 100 步均值</span></div>
+          <div class="legend"><span><i class="sw ln" style="background:var(--indigo)"></i>单步墙钟间隔</span><span><i class="sw ln" style="background:var(--sub2);opacity:.4"></i>原始采样</span><span><i class="sw ln" style="border-top:2px dashed var(--orange);background:none;height:0"></i>&gt;30s 停顿位置</span></div>
         </div>
       </div>
     </div>
     <div class="perfGroup" id="s-pipe">
-      <div class="sec"><h3>数据管道</h3><p>全局 DATA_IO 逐步值 · 高斯核带宽 15 步 · 缓存填充与重试轮数取 rank 0</p></div>
+      <div class="sec"><h3>数据管道</h3><p>全局 DATA_IO 逐步值 · 趋势为高斯核带宽 15 步 · 缓存填充与重试轮数取 rank 0</p></div>
       <div class="grid g2">
         <div class="card">
           <h4>供图速度 <em>逐步日志值 · 张/秒</em></h4>
+          <div class="pstats" id="supplyStats"></div>
           <div class="chart" id="chSupply"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span></div>
+          <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span><span class="tail">面积堆叠为合计 · 淡线原始值</span></div>
         </div>
         <div class="card">
           <h4>逻辑读取速度 <em>逐步日志值 · MiB/s</em></h4>
+          <div class="pstats" id="mibStats"></div>
           <div class="chart" id="chMib"></div>
           <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span><span class="tail" id="logicalMeta"></span></div>
         </div>
@@ -787,24 +794,26 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
         <div class="card">
           <h4>队列快照 <em>BOS 已解码 · PFS worker 估值 · 批</em></h4>
           <div class="chart" id="chQueue"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span><span class="tail" id="qMeta"></span></div>
+          <div class="legend"><span>两行各自刻度 · 淡线原始 · 实线高斯趋势 15 步</span><span class="tail" id="qMeta"></span></div>
         </div>
         <div class="card">
-          <h4>重试与推迟 <em>累计计数</em></h4>
+          <h4>重试与推迟 <em>累计计数 · 原始阶跃</em></h4>
+          <div class="pstats" id="retryStats"></div>
           <div class="chart" id="chRetry"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--redb)"></i>重试轮数</span><span><i class="sw" style="background:var(--brown)"></i>推迟批数</span></div>
+          <div class="legend"><span><i class="sw ln" style="background:var(--redb)"></i>重试轮数</span><span><i class="sw ln" style="background:var(--brown)"></i>推迟批数</span><span><i class="sw dot" style="background:var(--redb);opacity:.75"></i>阶跃 = 新增</span></div>
         </div>
       </div>
       <div class="grid g2">
         <div class="card">
           <h4>供数占比 <em>各路当步消费量 / 当步总量 · %</em></h4>
+          <div class="pstats" id="bosStats"></div>
           <div class="chart" id="chBos"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span></div>
+          <div class="legend"><span><i class="sw" style="background:var(--teal)"></i>BOS</span><span><i class="sw" style="background:var(--orange)"></i>PFS</span><span class="tail">100% 堆叠面积 · 淡线原始值</span></div>
         </div>
         <div class="card">
-          <h4>rank0 缓存填充与预留 <em>BOS 本地缓存</em></h4>
+          <h4>rank0 缓存填充与预留 <em>BOS 本地缓存 · 两行各自刻度</em></h4>
           <div class="chart" id="chCache"></div>
-          <div class="legend"><span><i class="sw" style="background:var(--greenb)"></i>缓存填充速率 MiB/s</span><span><i class="sw" style="background:var(--indigo)"></i>预留 MiB</span></div>
+          <div class="legend"><span>淡线原始 · 实线高斯趋势 15 步</span><span class="tail" id="cacheMeta"></span></div>
         </div>
       </div>
     </div>
@@ -1693,9 +1702,23 @@ function render(){
   const dts=IO.map(d=>(d.dt===null||d.dt>30)?null:d.dt);
   const tp=IO.map(d=>(d.dt===null||d.dt>30)?null:4096/d.dt);
   const uw=IO.map(d=>(d.uw===null||d.uw>30)?null:d.uw);
+  const lastFinite=arr=>{for(let i=arr.length-1;i>=0;i--)if(Number.isFinite(arr[i]))return {v:arr[i],i,s:IO[i]?.s};return null};
   lineChart('chUw',{x:IO.map(d=>d.s),h:200,ml:52,r:20,yfmt:v=>v.toFixed(2),series:[{name:'update_wall_s',ys:uw,color:cssVar('--brown'),w:2,fmt:v=>v.toFixed(3)+' s'}]});
-  lineChart('chTput',{x:IO.map(d=>d.s),h:230,ml:52,r:20,ymin:0,yfmt:v=>Math.round(v),series:[{name:'吞吐',ys:tp,color:cssVar('--greenb'),w:2,fmt:v=>fmt(v,1)+' 张/s'}]});
-  lineChart('chDt',{x:IO.map(d=>d.s),h:230,ml:52,r:20,yfmt:v=>v.toFixed(2),series:[{name:'步时',ys:dts,color:cssVar('--indigo'),w:2,fmt:v=>v.toFixed(3)+' s'}],refLines:c?[{v:c.mean,color:cssVar('--sub2')}]:[]});
+  const lastTp=lastFinite(tp), lastDt=lastFinite(dts);
+  const pctOf=(arr,p)=>{const a=arr.filter(Number.isFinite).sort((x,y)=>x-y);if(!a.length)return null;const k=(a.length-1)*p,i=Math.floor(k),j=Math.ceil(k);return a[i]+(a[j]-a[i])*(k-i)};
+  $('#tputStats').innerHTML=statItems([
+    {lab:'最新采样',val:fmt(lastTp?.v,1),unit:'张/s',foot:lastTp?`step ${fmtInt(lastTp.s)}`:'—'},
+    {lab:'近 100 步吞吐',val:fmt(c?.img_s,1),unit:'张/s',foot:c?`采样 P50 ${fmt(pctOf(tp,.5),1)} · P95 ${fmt(pctOf(tp,.95),1)} 张/s`:'—'},
+  ]);
+  $('#dtStats').innerHTML=statItems([
+    {lab:'最新步时',val:fmt(lastDt?.v,3),unit:'s',foot:lastDt?`step ${fmtInt(lastDt.s)}`:'—'},
+    {lab:'近 100 步均值',val:fmt(c?.mean,3),unit:'s',foot:c?`P50 ${fmt(c.p50,2)} · P95 ${fmt(c.p95,3)}${c.ex_n?` · 剔停顿 ${c.ex_n} 次`:''}`:'—'},
+  ]);
+  const pauseMarks=(D.pauses||[]).map(p=>({x:p.step,label:`停顿 ${fmt(p.sec,1)} 秒 · ${p.t0}–${p.t1}`}));
+  perfArea('chTput',{x:IO.map(d=>d.s),ys:tp,color:cssVar('--greenb'),h:196,name:'实时吞吐',fmt:v=>fmt(v,1)+' 张/s',yfmt:v=>fmtInt(Math.round(v)),
+    refs:c?[{v:c.img_s,label:`近 100 步 ${fmt(c.img_s,1)} 张/s`,color:cssVar('--sub2')}]:[],aria:'实时吞吐趋势'});
+  perfArea('chDt',{x:IO.map(d=>d.s),ys:dts,color:cssVar('--indigo'),h:196,name:'单步步时',fmt:v=>fmt(v,3)+' s',yfmt:v=>v.toFixed(1),
+    refs:c?[{v:c.mean,label:`近 100 步均值 ${fmt(c.mean,3)} s`,color:cssVar('--sub2')}]:[],markers:pauseMarks,aria:'单步步时趋势与停顿位置'});
 
   /* ---- σ 分桶 ---- */
   function renderSigma(){
@@ -1884,26 +1907,56 @@ function render(){
   renderSigma();
 
   /* ---- 数据管道 ---- */
-  lineChart('chSupply',{x:IO.map(d=>d.s),h:220,ml:56,r:20,ymin:0,yfmt:v=>Math.round(v),series:[
-    {name:'BOS',ys:IO.map(d=>d.bos_s),color:cssVar('--teal'),w:2,fmt:v=>fmt(v,1)+' 张/秒'},
-    {name:'PFS',ys:IO.map(d=>d.pfs_s),color:cssVar('--orange'),w:2,fmt:v=>fmt(v,1)+' 张/秒'},
-  ]});
+  const xs=IO.map(d=>d.s), labels=IO.map(d=>'step '+fmtInt(d.s));
   const latest=IO.at(-1)||{};
-  const sourceLines=(id,fields,unit,options={})=>lineChart(id,{x:IO.map(d=>d.s),h:220,ml:52,r:20,ymin:0,yfmt:v=>Math.round(v)+('%'===unit?'%':''),...options,
-    series:fields.map((field,i)=>({name:i?'PFS':'BOS',ys:IO.map(field),color:cssVar(i?'--orange':'--teal'),w:2,fmt:v=>fmt(v,unit===' 批'?0:1)+unit}))});
-  sourceLines('chMib',[d=>d.bos_mib,d=>d.pfs_mib],' MiB/s');
+  const mkRows=defs=>defs.map(([name,key,color])=>({name,color:cssVar(color),ys:IO.map(d=>d[key])}));
+  const stackStats=(rows,unit,digits)=>{
+    const totals=IO.map((_,i)=>{let t=0;for(const r of rows){const v=r.ys[i];if(!Number.isFinite(v))return null;t+=v}return t});
+    const valid=totals.map((v,i)=>({v,i})).filter(o=>Number.isFinite(o.v));
+    const last=valid.at(-1), peak=valid.reduce((a,b)=>b.v>a.v?b:a,valid[0]);
+    const li=IO.length-1;
+    return statItems([
+      {lab:'最新合计',val:last?fmt(last.v,digits):'—',unit,foot:li>=0?rows.map(r=>`${r.name} ${fmt(r.ys[li],digits)}`).join(' · '):'—'},
+      {lab:'采样峰值',val:peak?fmt(peak.v,digits):'—',unit,foot:peak?`step ${fmtInt(IO[peak.i].s)}`:'—'},
+    ]);
+  };
+  const supplyRows=mkRows([['BOS','bos_s','--teal'],['PFS','pfs_s','--orange']]);
+  $('#supplyStats').innerHTML=stackStats(supplyRows,'张/秒',1);
+  stackArea('chSupply',{x:xs,series:supplyRows,h:208,aria:'BOS 与 PFS 供图速度堆叠面积',fmt:v=>fmt(v,1)+' 张/秒',yfmt:v=>fmtInt(Math.round(v)),empty:'等待逐步供图速度'});
+  const mibRows=mkRows([['BOS','bos_mib','--teal'],['PFS','pfs_mib','--orange']]);
+  $('#mibStats').innerHTML=stackStats(mibRows,'MiB/s',2);
+  stackArea('chMib',{x:xs,series:mibRows,h:208,aria:'BOS 与 PFS 逻辑读取速度堆叠面积',fmt:v=>fmt(v,2)+' MiB/s',yfmt:v=>fmtInt(Math.round(v)),empty:'等待逐步读取速度'});
   $('#logicalMeta').textContent='最新 '+fmt(latest.bos_mib,2)+' / '+fmt(latest.pfs_mib,2)+' MiB/s · 逻辑量，非网卡带宽';
-  sourceLines('chQueue',[d=>d.q,d=>d.pfsq],' 批');
-  $('#qMeta').textContent='BOS 队列容量 '+fmtInt(latest.qcap)+' 批';
-  lineChart('chRetry',{x:IO.map(d=>d.s),h:220,ml:52,r:20,ymin:0,yfmt:v=>Math.round(v),series:[
-    {name:'重试轮数',ys:IO.map(d=>d.retry),color:cssVar('--redb'),w:2,fmt:v=>fmtInt(v)},
-    {name:'推迟批数',ys:IO.map(d=>d.deferred),color:cssVar('--brown'),w:2,fmt:v=>fmtInt(v)},
-  ]});
-  sourceLines('chBos',[d=>d.bos,d=>d.bos==null?null:100-d.bos],'%',{ymax:100,pad:false});
-  lineChart('chCache',{x:IO.map(d=>d.s),h:220,ml:52,r:20,ymin:0,yfmt:v=>v.toFixed(0),series:[
-    {name:'缓存填充',ys:IO.map(d=>d.fill),color:cssVar('--greenb'),w:2,fmt:v=>fmt(v,2)+' MiB/s'},
-    {name:'预留',ys:IO.map(d=>d.reserved),color:cssVar('--indigo'),w:2,fmt:v=>fmt(v,1)+' MiB'},
-  ]});
+  const qcaps=IO.map(d=>d.qcap).filter(Number.isFinite), qcap=qcaps.length?Math.max(...qcaps):null;
+  trendStack('chQueue',{x:xs,labels,xfmt:v=>fmtInt(Math.round(v)),smooth:15,empty:'等待队列逐步采样',aria:'队列快照趋势',
+    rows:[
+      {name:'BOS 已解码队列',color:cssVar('--teal'),ys:IO.map(d=>d.q),unit:'批',digits:0,min:0,max:qcap??undefined},
+      {name:'PFS worker 队列',color:cssVar('--orange'),ys:IO.map(d=>d.pfsq),unit:'批',digits:0},
+    ]});
+  $('#qMeta').textContent='BOS 队列容量 '+fmtInt(qcap)+' 批';
+  const retryYs=IO.map(d=>d.retry), deferredYs=IO.map(d=>d.deferred);
+  const maxOf=a=>{const v=a.filter(Number.isFinite);return v.length?Math.max(...v):null};
+  const lr=lastFinite(retryYs), ld=lastFinite(deferredYs);
+  $('#retryStats').innerHTML=statItems([
+    {lab:'最新重试轮数',val:lr?fmtInt(lr.v):'—',unit:'轮',foot:`会话累计 · 采样最大 ${fmtInt(maxOf(retryYs))}`},
+    {lab:'最新推迟批数',val:ld?fmtInt(ld.v):'—',unit:'批',foot:`会话累计 · 采样最大 ${fmtInt(maxOf(deferredYs))}`},
+  ]);
+  stepCounterChart('chRetry',{x:xs,h:178,aria:'重试与推迟累计计数阶跃',fmt:v=>fmtInt(v),empty:'等待重试与推迟采样',
+    series:[{name:'重试轮数',color:cssVar('--redb'),ys:retryYs},{name:'推迟批数',color:cssVar('--brown'),ys:deferredYs}]});
+  const bosYs=IO.map(d=>d.bos), pfsYs=IO.map(d=>d.bos==null?null:100-d.bos);
+  const lastBos=lastFinite(bosYs);
+  $('#bosStats').innerHTML=statItems([
+    {lab:'最新 BOS 占比',val:lastBos?fmt(lastBos.v,1):'—',unit:'%',foot:c?`近 100 步均值 ${fmt(c.bos_pct,2)}%`:'—'},
+    {lab:'最新 PFS 占比',val:lastBos?fmt(100-lastBos.v,1):'—',unit:'%',foot:c?`近 100 步均值 ${fmt(100-c.bos_pct,2)}%`:'—'},
+  ]);
+  stackArea('chBos',{x:xs,share:true,h:196,aria:'BOS 与 PFS 供数占比 100% 堆叠面积',fmt:v=>fmt(v,1)+'%',empty:'等待供数占比采样',
+    series:[{name:'BOS',color:cssVar('--teal'),ys:bosYs},{name:'PFS',color:cssVar('--orange'),ys:pfsYs}]});
+  trendStack('chCache',{x:xs,labels,xfmt:v=>fmtInt(Math.round(v)),smooth:15,empty:'等待 rank0 缓存采样',aria:'rank0 缓存填充与预留趋势',
+    rows:[
+      {name:'缓存填充速率',color:cssVar('--greenb'),ys:IO.map(d=>d.fill),unit:'MiB/s',digits:2},
+      {name:'预留',color:cssVar('--indigo'),ys:IO.map(d=>d.reserved),unit:'MiB',digits:1},
+    ]});
+  $('#cacheMeta').textContent='rank0 · 缺失点断开';
 
   /* ---- 显存与 GC ---- */
   const gcRows=D.gc||[];
@@ -2371,7 +2424,7 @@ function renderCluster(){
     {name:'GPU 最高温度',color:cssVar('--redb'),ys:ph.map(x=>num(x.summary.temp_max)),unit:'°C',digits:0},
     {name:'整机可用内存最低',color:cssVar('--teal'),ys:ph.map(x=>num(x.summary.mem_avail_min)),unit:'GiB',digits:1},
   ];
-  trendStack('chPrTrend',{x:pxs,xt:pxs.map(hm),labels:pxs.map(hms),rows});
+  trendStack('chPrTrend',{x:pxs,xfmt:hm,labels:pxs.map(hms),rows});
   $('#probeTrendMeta').textContent=ph.length?`${ph.length} 次实采 · ${hm(pxs[0])}–${hm(pxs[pxs.length-1])} · 最新 ${pl.time_bjt}`:'';
   renderNodeCards(pl,nd);
   $('#nodeSnapMeta').textContent=`实采 ${pl.time_bjt} · ${ps.hosts} 节点 · ${ps.gpus} 卡${last.summary?" · GC / alloc 取 step "+fmtInt(last.step):""}`;
@@ -2418,34 +2471,326 @@ function gauge(o){
     <div class="gs">${o.sub||''}</div>
   </div>`;
 }
+// 指标卡条：与显存/集群区同一套紧凑事实卡
+function statItems(items){
+  return items.map(t=>`<div class="mf"><span>${esc(t.lab)}</span><b>${t.val}${t.unit?`<small> ${esc(t.unit)}</small>`:''}</b>${t.foot?`<em>${esc(t.foot)}</em>`:''}</div>`).join('');
+}
+// 单序列面积趋势：高斯趋势主图 + 原始淡线 + 参考线 + 停顿位置
+function perfArea(id,o){
+  const host=document.getElementById(id); if(!host)return;
+  const x=o.x||[], ys=o.ys||[], n=x.length;
+  if(!n||!ys.some(Number.isFinite)){host.innerHTML=`<div class="empty">${esc(o.empty||'等待逐步采样')}</div>`;return}
+  const W=Math.max(300,Math.round(host.clientWidth||600)),H=o.h||200,M={l:46,r:14,t:16,b:28};
+  const pw=Math.max(40,W-M.l-M.r),ph=Math.max(30,H-M.t-M.b);
+  const xmin=Math.min(...x),xmax=Math.max(...x),span=(xmax-xmin)||1;
+  const X=v=>M.l+(v-xmin)/span*pw;
+  const vals=ys.filter(Number.isFinite),mx=Math.max(...vals);
+  const dom=mx>0?niceDomain(0,mx,4,{zero:true}):{min:0,max:1,ticks:[0,.5,1]};
+  const Y=v=>M.t+ph-(v-dom.min)/(dom.max-dom.min)*ph;
+  const col=o.color,yfmt=o.yfmt||(v=>Math.round(v)),xfmt=o.xfmt||(v=>fmtInt(Math.round(v)));
+  const line=cssVar('--line'),sub2=cssVar('--sub2'),sub=cssVar('--sub'),card=cssVar('--card');
+  const h=o.smooth??15, sm=gaussian(x,ys,h);
+  const gid='pa'+Math.random().toString(36).slice(2,8);
+  let s=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc(o.aria||'逐步趋势')}">`;
+  s+=`<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${withAlpha(col,.34)}"/><stop offset="1" stop-color="${withAlpha(col,.02)}"/></linearGradient></defs>`;
+  dom.ticks.forEach(t=>{const y=Y(t);
+    s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${line}" stroke-width="1"/>`;
+    s+=`<text x="${M.l-8}" y="${(y+4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(yfmt(t))}</text>`;
+  });
+  const nt=Math.min(W<460?3:5,n);
+  for(let k=0;k<(n<2?1:nt);k++){
+    const v=n<2?x[0]:xmin+span*k/(nt-1),tx=X(v);
+    s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="${k===0?'start':k===nt-1?'end':'middle'}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(xfmt(v))}</text>`;
+  }
+  (o.refs||[]).forEach(r=>{
+    if(!Number.isFinite(r.v)||r.v<dom.min||r.v>dom.max)return;
+    const y=Y(r.v);
+    s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${r.color||sub2}" stroke-width="1" stroke-dasharray="4 4"/>`;
+    if(r.label)s+=`<text x="${W-M.r-2}" y="${(y-4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}" paint-order="stroke" stroke="${card}" stroke-width="3" stroke-linejoin="round" style="font-variant-numeric:tabular-nums">${esc(r.label)}</text>`;
+  });
+  (o.markers||[]).forEach(m=>{
+    if(m.x==null||m.x<xmin||m.x>xmax)return;
+    const tx=X(m.x);
+    s+=`<g><title>${esc(m.label||'停顿')}</title><line x1="${tx.toFixed(1)}" x2="${tx.toFixed(1)}" y1="${M.t}" y2="${(M.t+ph).toFixed(1)}" stroke="${cssVar('--orange')}" stroke-width="1.2" stroke-dasharray="3 3" opacity=".75"/><circle cx="${tx.toFixed(1)}" cy="${M.t+4}" r="3.4" fill="${cssVar('--orange')}" stroke="${card}" stroke-width="1.3"/></g>`;
+  });
+  // 原始淡线
+  const rawSegs=(arr,stroke,w,op)=>{
+    let i=0;
+    while(i<n){
+      if(!Number.isFinite(arr[i])){i++;continue}
+      let j=i; while(j+1<n&&Number.isFinite(arr[j+1]))j++;
+      if(j>i){let d='';for(let k=i;k<=j;k++)d+=(k===i?'M ':' L ')+X(x[k]).toFixed(1)+' '+Y(arr[k]).toFixed(1);s+=`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${w}" stroke-opacity="${op}" stroke-linejoin="round" stroke-linecap="round"/>`}
+      i=j+1;
+    }
+  };
+  rawSegs(ys,col,1,.32);
+  // 高斯趋势与面积
+  let i=0;
+  while(i<n){
+    if(!Number.isFinite(sm[i])){i++;continue}
+    let j=i; while(j+1<n&&Number.isFinite(sm[j+1])&&x[j+1]>=x[j]&&x[j+1]-x[j]<=3*h)j++;
+    if(j>i){
+      let d='';for(let k=i;k<=j;k++)d+=(k===i?'M ':' L ')+X(x[k]).toFixed(1)+' '+Y(sm[k]).toFixed(1);
+      s+=`<path d="${d} L ${X(x[j]).toFixed(1)} ${(M.t+ph).toFixed(1)} L ${X(x[i]).toFixed(1)} ${(M.t+ph).toFixed(1)} Z" fill="url(#${gid})"/>`;
+      s+=`<path d="${d}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }else{
+      s+=`<circle cx="${X(x[i]).toFixed(1)}" cy="${Y(sm[i]).toFixed(1)}" r="3" fill="${col}"/>`;
+    }
+    i=j+1;
+  }
+  for(let k=n-1;k>=0;k--){if(Number.isFinite(sm[k])){s+=`<circle cx="${X(x[k]).toFixed(1)}" cy="${Y(sm[k]).toFixed(1)}" r="3.2" fill="${col}" stroke="${card}" stroke-width="1.6"/>`;break}}
+  s+=`<g class="ov"></g><rect class="hit" x="${M.l}" y="${M.t}" width="${pw}" height="${ph}" fill="transparent"/></svg>`;
+  host.innerHTML=s;
+  const svg=host.querySelector('svg'),ov=svg.querySelector('.ov');
+  svg.addEventListener('mousemove',e=>{
+    const r=svg.getBoundingClientRect(),px=(e.clientX-r.left)*(W/r.width);
+    if(px<M.l-4||px>W-M.r+4||e.clientY<r.top||e.clientY>r.bottom){ov.innerHTML='';hideTip();return}
+    const xv=xmin+Math.max(0,Math.min(1,(px-M.l)/pw))*span;
+    let bi=0,bd=Infinity;
+    x.forEach((d,k)=>{const dd=Math.abs(d-xv);if(dd<bd){bd=dd;bi=k}});
+    const gx=X(x[bi]);
+    let g=`<line x1="${gx.toFixed(1)}" x2="${gx.toFixed(1)}" y1="${M.t}" y2="${(M.t+ph).toFixed(1)}" stroke="${sub}" stroke-width="1" stroke-dasharray="3 3" opacity=".65"/>`;
+    if(Number.isFinite(ys[bi]))g+=`<circle cx="${gx.toFixed(1)}" cy="${Y(ys[bi]).toFixed(1)}" r="3.6" fill="${card}" stroke="${col}" stroke-width="2"/>`;
+    else if(Number.isFinite(sm[bi]))g+=`<circle cx="${gx.toFixed(1)}" cy="${Y(sm[bi]).toFixed(1)}" r="3.6" fill="${card}" stroke="${col}" stroke-width="2"/>`;
+    ov.innerHTML=g;
+    let html=`<b>step ${fmtInt(x[bi])}</b>`;
+    if(Number.isFinite(ys[bi]))html+=`<br><span style="color:${col}">●</span> ${esc(o.name||'实测')} <b>${esc(o.fmt?o.fmt(ys[bi]):fmt(ys[bi],2))}</b>`;
+    else html+=`<br><span style="color:${sub2}">●</span> ${esc(o.name||'实测')} —（停顿或缺失）`;
+    if(Number.isFinite(sm[bi]))html+=`<br><span style="color:${sub2}">—</span> 高斯趋势 <b>${esc(o.fmt?o.fmt(sm[bi]):fmt(sm[bi],2))}</b>`;
+    showTipAt(e.clientX,e.clientY,html);
+  });
+  svg.addEventListener('mouseleave',()=>{ov.innerHTML='';hideTip()});
+}
+// 堆叠面积：供图速度 / 逻辑读取 / 供数占比
+function stackArea(id,o){
+  const host=document.getElementById(id); if(!host)return;
+  const x=o.x||[],series=o.series||[],n=x.length;
+  if(!n||!series.length){host.innerHTML=`<div class="empty">${esc(o.empty||'等待逐步采样')}</div>`;return}
+  const W=Math.max(300,Math.round(host.clientWidth||600)),H=o.h||210,M={l:46,r:14,t:16,b:28};
+  const pw=Math.max(40,W-M.l-M.r),ph=Math.max(30,H-M.t-M.b);
+  const xmin=Math.min(...x),xmax=Math.max(...x),span=(xmax-xmin)||1;
+  const X=v=>M.l+(v-xmin)/span*pw;
+  const ns=series.length,h=o.smooth??15;
+  const bounds=Array.from({length:ns},()=>new Array(n).fill(null)),rawTop=new Array(n).fill(null);
+  for(let i=0;i<n;i++){
+    let acc=0,ok=true;
+    for(let k=0;k<ns;k++){
+      const v=series[k].ys[i];
+      if(!Number.isFinite(v)){ok=false;break}
+      acc+=Math.max(0,v);bounds[k][i]=acc;
+    }
+    if(ok)rawTop[i]=acc;
+  }
+  const smBounds=bounds.map(b=>gaussian(x,b,h)),smTop=smBounds[ns-1];
+  const rawVals=rawTop.filter(Number.isFinite),mx=rawVals.length?Math.max(...rawVals):0;
+  let dom;
+  if(o.share)dom=niceDomain(0,100,5,{zero:true,pad:0,max:100});
+  else dom=mx>0?niceDomain(0,mx,4,{zero:true}):{min:0,max:1,ticks:[0,.5,1]};
+  const Y=v=>M.t+ph-(v-dom.min)/(dom.max-dom.min)*ph;
+  const yfmt=o.share?(v=>Math.round(v)+'%'):(o.yfmt||(v=>fmtInt(Math.round(v))));
+  const xfmt=o.xfmt||(v=>fmtInt(Math.round(v)));
+  const line=cssVar('--line'),sub2=cssVar('--sub2'),sub=cssVar('--sub'),card=cssVar('--card');
+  let s=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc(o.aria||'堆叠面积趋势')}">`;
+  dom.ticks.forEach(t=>{const y=Y(t);
+    s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${line}" stroke-width="1"/>`;
+    s+=`<text x="${M.l-8}" y="${(y+4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(yfmt(t))}</text>`;
+  });
+  const nt=Math.min(W<460?3:5,n);
+  for(let k=0;k<(n<2?1:nt);k++){
+    const v=n<2?x[0]:xmin+span*k/(nt-1),tx=X(v);
+    s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="${k===0?'start':k===nt-1?'end':'middle'}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(xfmt(v))}</text>`;
+  }
+  const rawPath=(arr)=>{
+    let i=0;
+    while(i<n){
+      if(!Number.isFinite(arr[i])){i++;continue}
+      let j=i;while(j+1<n&&Number.isFinite(arr[j+1]))j++;
+      if(j>i){let d='';for(let k=i;k<=j;k++)d+=(k===i?'M ':' L ')+X(x[k]).toFixed(1)+' '+Y(arr[k]).toFixed(1);s+=`<path d="${d}" fill="none" stroke="${sub2}" stroke-width="1" stroke-opacity=".32" stroke-linejoin="round"/>`}
+      i=j+1;
+    }
+  };
+  rawPath(o.share?bounds[0]:rawTop);
+  // 各层面积
+  series.forEach((se,k)=>{
+    const top=smBounds[k],low=k?smBounds[k-1]:null;
+    let i=0;
+    while(i<n){
+      if(!Number.isFinite(top[i])||(low&&!Number.isFinite(low[i]))){i++;continue}
+      let j=i;while(j+1<n&&Number.isFinite(top[j+1])&&(!low||Number.isFinite(low[j+1]))&&x[j+1]>=x[j]&&x[j+1]-x[j]<=3*h)j++;
+      if(j>i){
+        let d='';for(let m=i;m<=j;m++)d+=(m===i?'M ':' L ')+X(x[m]).toFixed(1)+' '+Y(top[m]).toFixed(1);
+        for(let m=j;m>=i;m--)d+=' L '+X(x[m]).toFixed(1)+' '+Y(low?low[m]:0).toFixed(1);
+        s+=`<path d="${d} Z" fill="${withAlpha(se.color,.34)}"/>`;
+      }
+      i=j+1;
+    }
+  });
+  // 各层上沿（厚度接近 0 时省略，避免覆盖下层色线）
+  series.forEach((se,k)=>{
+    const top=smBounds[k],low=k?smBounds[k-1]:null;
+    let i=0;
+    while(i<n){
+      if(!Number.isFinite(top[i])||(low&&!Number.isFinite(low[i]))){i++;continue}
+      let j=i;while(j+1<n&&Number.isFinite(top[j+1])&&(!low||Number.isFinite(low[j+1]))&&x[j+1]>=x[j]&&x[j+1]-x[j]<=3*h)j++;
+      if(j>i){
+        let d='',any=false;
+        for(let m=i;m<=j;m++){
+          const thick=top[m]-(low?low[m]:0);
+          if(thick>=(k===0?1e-6:.05)){d+=(any?' L ':'M ')+X(x[m]).toFixed(1)+' '+Y(top[m]).toFixed(1);any=true}
+          else if(any){s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;d='';any=false}
+        }
+        if(any)s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
+      }
+      i=j+1;
+    }
+  });
+  for(let k=n-1;k>=0;k--){if(Number.isFinite(smTop[k])){s+=`<circle cx="${X(x[k]).toFixed(1)}" cy="${Y(smTop[k]).toFixed(1)}" r="3.2" fill="${sub}" stroke="${card}" stroke-width="1.6"/>`;break}}
+  s+=`<g class="ov"></g><rect class="hit" x="${M.l}" y="${M.t}" width="${pw}" height="${ph}" fill="transparent"/></svg>`;
+  host.innerHTML=s;
+  const svg=host.querySelector('svg'),ov=svg.querySelector('.ov');
+  svg.addEventListener('mousemove',e=>{
+    const r=svg.getBoundingClientRect(),px=(e.clientX-r.left)*(W/r.width);
+    if(px<M.l-4||px>W-M.r+4||e.clientY<r.top||e.clientY>r.bottom){ov.innerHTML='';hideTip();return}
+    const xv=xmin+Math.max(0,Math.min(1,(px-M.l)/pw))*span;
+    let bi=0,bd=Infinity;
+    x.forEach((d,k)=>{const dd=Math.abs(d-xv);if(dd<bd){bd=dd;bi=k}});
+    const gx=X(x[bi]);
+    let g=`<line x1="${gx.toFixed(1)}" x2="${gx.toFixed(1)}" y1="${M.t}" y2="${(M.t+ph).toFixed(1)}" stroke="${sub}" stroke-width="1" stroke-dasharray="3 3" opacity=".65"/>`;
+    for(let k=ns-1;k>=0;k--){
+      if(Number.isFinite(smBounds[k][bi]))g+=`<circle cx="${gx.toFixed(1)}" cy="${Y(smBounds[k][bi]).toFixed(1)}" r="3.4" fill="${card}" stroke="${series[k].color}" stroke-width="2"/>`;
+    }
+    ov.innerHTML=g;
+    let html=`<b>step ${fmtInt(x[bi])}</b>`;
+    let tot=0,ok=true;
+    series.forEach(se=>{
+      const v=se.ys[bi];
+      if(Number.isFinite(v)){
+        tot+=Math.max(0,v);
+        html+=`<br><span style="color:${se.color}">●</span> ${esc(se.name)} <b>${esc(o.fmt?o.fmt(v):fmt(v,1))}</b>`;
+      }else{ok=false;html+=`<br><span style="color:${se.color}">●</span> ${esc(se.name)} —`}
+    });
+    if(!o.share&&ok)html+=`<br><span style="color:${sub2}">合计</span> <b>${esc(o.fmt?o.fmt(tot):fmt(tot,1))}</b>`;
+    showTipAt(e.clientX,e.clientY,html);
+  });
+  svg.addEventListener('mouseleave',()=>{ov.innerHTML='';hideTip()});
+}
+// 累计计数阶跃图（重试 / 推迟）
+function stepCounterChart(id,o){
+  const host=document.getElementById(id); if(!host)return;
+  const x=o.x||[],series=o.series||[],n=x.length;
+  if(!n||!series.length){host.innerHTML=`<div class="empty">${esc(o.empty||'等待逐步采样')}</div>`;return}
+  const W=Math.max(300,Math.round(host.clientWidth||600)),H=o.h||190,M={l:40,r:14,t:16,b:28};
+  const pw=Math.max(40,W-M.l-M.r),ph=Math.max(30,H-M.t-M.b);
+  const xmin=Math.min(...x),xmax=Math.max(...x),span=(xmax-xmin)||1;
+  const X=v=>M.l+(v-xmin)/span*pw;
+  const all=series.flatMap(se=>se.ys.filter(Number.isFinite));
+  const mx=Math.max(0,...all),step=Math.max(1,niceStep(Math.max(1,mx)/4)),top=Math.max(step,Math.ceil(mx/step)*step);
+  const Y=v=>M.t+ph-(v/(top||1))*ph;
+  const xfmt=o.xfmt||(v=>fmtInt(Math.round(v)));
+  const line=cssVar('--line'),sub2=cssVar('--sub2'),sub=cssVar('--sub'),card=cssVar('--card');
+  let s=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc(o.aria||'累计计数阶跃')}">`;
+  const zeroOnly=!(mx>0);
+  for(let t=0;t<=top+1e-9;t+=step){if(zeroOnly&&t>0)break;const y=Y(t);
+    s+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${line}" stroke-width="1"/>`;
+    s+=`<text x="${M.l-8}" y="${(y+4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(fmtInt(t))}</text>`;
+  }
+  const nt=Math.min(W<460?3:5,n);
+  for(let k=0;k<(n<2?1:nt);k++){
+    const v=n<2?x[0]:xmin+span*k/(nt-1),tx=X(v);
+    s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="${k===0?'start':k===nt-1?'end':'middle'}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(xfmt(v))}</text>`;
+  }
+  series.forEach(se=>{
+    let i=0;
+    while(i<n){
+      if(!Number.isFinite(se.ys[i])){i++;continue}
+      let j=i;while(j+1<n&&Number.isFinite(se.ys[j+1]))j++;
+      let d=`M ${X(x[i]).toFixed(1)} ${Y(se.ys[i]).toFixed(1)}`;
+      for(let k=i+1;k<=j;k++)d+=` L ${X(x[k]).toFixed(1)} ${Y(se.ys[k-1]).toFixed(1)} L ${X(x[k]).toFixed(1)} ${Y(se.ys[k]).toFixed(1)}`;
+      s+=`<path d="${d}" fill="none" stroke="${se.color}" stroke-width="${se.ys[j]>0?2:1.4}" stroke-linejoin="round" stroke-linecap="round"${se.ys[j]>0?'':' opacity=".45"'}/>`;
+      for(let k=i+1;k<=j;k++)if(se.ys[k]>se.ys[k-1]){
+        s+=`<circle cx="${X(x[k]).toFixed(1)}" cy="${Y(se.ys[k]).toFixed(1)}" r="3" fill="${se.color}" stroke="${card}" stroke-width="1.4"><title>step ${fmtInt(x[k])} · +${esc(o.fmt?o.fmt(se.ys[k]-se.ys[k-1]):fmtInt(se.ys[k]-se.ys[k-1]))}</title></circle>`;
+      }
+      i=j+1;
+    }
+  });
+  s+=`<g class="ov"></g><rect class="hit" x="${M.l}" y="${M.t}" width="${pw}" height="${ph}" fill="transparent"/></svg>`;
+  host.innerHTML=s;
+  const svg=host.querySelector('svg'),ov=svg.querySelector('.ov');
+  svg.addEventListener('mousemove',e=>{
+    const r=svg.getBoundingClientRect(),px=(e.clientX-r.left)*(W/r.width);
+    if(px<M.l-4||px>W-M.r+4||e.clientY<r.top||e.clientY>r.bottom){ov.innerHTML='';hideTip();return}
+    const xv=xmin+Math.max(0,Math.min(1,(px-M.l)/pw))*span;
+    let bi=0,bd=Infinity;
+    x.forEach((d,k)=>{const dd=Math.abs(d-xv);if(dd<bd){bd=dd;bi=k}});
+    const gx=X(x[bi]);
+    let g=`<line x1="${gx.toFixed(1)}" x2="${gx.toFixed(1)}" y1="${M.t}" y2="${(M.t+ph).toFixed(1)}" stroke="${sub}" stroke-width="1" stroke-dasharray="3 3" opacity=".65"/>`;
+    let html=`<b>step ${fmtInt(x[bi])}</b>`;
+    series.forEach(se=>{
+      const v=se.ys[bi];
+      if(Number.isFinite(v)){
+        g+=`<circle cx="${gx.toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.6" fill="${card}" stroke="${se.color}" stroke-width="2"/>`;
+        html+=`<br><span style="color:${se.color}">●</span> ${esc(se.name)} <b>${esc(o.fmt?o.fmt(v):fmtInt(v))}</b>`;
+      }else html+=`<br><span style="color:${se.color}">●</span> ${esc(se.name)} —`;
+    });
+    ov.innerHTML=g;showTipAt(e.clientX,e.clientY,html);
+  });
+  svg.addEventListener('mouseleave',()=>{ov.innerHTML='';hideTip()});
+}
 // 实采趋势：多行小倍数折线，共用时间轴与十字线；只画原始采样，不做平滑
 function trendStack(id,o){
   const host=document.getElementById(id); if(!host)return;
-  const rows=o.rows||[], xs=o.x||[], n=xs.length;
-  if(n<1||!rows.length){host.innerHTML='<div class="empty">等待实采数据</div>';return}
+  const rows=o.rows||[],xs=o.x||[],n=xs.length;
+  if(n<1||!rows.length){host.innerHTML=`<div class="empty">${esc(o.empty||'等待实采数据')}</div>`;return}
   const W=Math.max(300,Math.round(host.clientWidth||900));
   const LW=134,RW=48,PT=8,PB=26,RH=54,RG=18,R=rows.length;
   const x0=LW,x1=W-RW,plotW=Math.max(40,x1-x0);
   const H=PT+R*(RH+RG)-RG+PB;
-  const X=i=>n<2?x0+plotW/2:x0+plotW*i/(n-1);
+  const numeric=xs.every(Number.isFinite);
+  const xmin=numeric?Math.min(...xs):0,xmax=numeric?Math.max(...xs):Math.max(1,n-1);
+  const xspan=(xmax-xmin)||1;
+  const X=i=>n<2?x0+plotW/2:numeric?x0+(xs[i]-xmin)/xspan*plotW:x0+plotW*i/(n-1);
   const card=cssVar('--card'),sub=cssVar('--sub'),sub2=cssVar('--sub2'),ink=cssVar('--ink');
+  const smooth=Number.isFinite(o.smooth)&&o.smooth>0?o.smooth:0;
   const meta=rows.map(r=>{
-    const vals=r.ys.filter(Number.isFinite);
-    let lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):1;
+    const vals=r.ys.filter(Number.isFinite),has=vals.length>0;
+    const dLo=has?Math.min(...vals):0,dHi=has?Math.max(...vals):1;
+    let lo=dLo,hi=dHi;
     if(r.min!=null)lo=r.min; if(r.max!=null)hi=r.max;
-    if(!(hi>lo)){lo-=1;hi+=1}
+    if(has&&hi===lo){if(hi===0){lo=0;hi=1}else{lo-=1;hi+=1}}
+    if(!has){lo=0;hi=1}
     const d=r.digits??1;
-    return {r,lo,hi,fmt:v=>fmt(v,d)};
+    return {r,lo,hi,has,flat:has&&dHi===dLo,dLo,dHi,sm:smooth&&has?gaussian(xs,r.ys,smooth):null,fmt:v=>fmt(v,d)};
   });
   let s=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc((o.aria||'实采趋势')+'：'+meta.map(m=>m.r.name).join('、'))}">`;
-  const nt=Math.min(5,n), tickAt=nt<2?[0]:Array.from({length:nt},(_,k)=>Math.round((n-1)*k/(nt-1)));
-  tickAt.forEach((i,k)=>{
-    const tx=X(i),anchor=k===0?'start':k===tickAt.length-1?'end':'middle';
-    s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="${anchor}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc((o.xt&&o.xt[i])||'')}</text>`;
-  });
+  const nt=Math.min(o.xticks||5,W<460?3:5);
+  const tickAt=n<2?[0]:Array.from({length:nt},(_,k)=>Math.min(n-1,Math.round((n-1)*k/(nt-1))));
+  if(n<2){
+    const tx=X(0),label=o.xfmt?o.xfmt(xs[0]):(o.xt&&o.xt[0])||'';
+    s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="middle" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(label)}</text>`;
+  }else{
+    for(let k=0;k<nt;k++){
+      const v=numeric?xmin+xspan*k/(nt-1):xmin+xspan*k/(nt-1);
+      const idx=tickAt[k];
+      const tx=numeric?x0+(v-xmin)/xspan*plotW:X(idx);
+      const label=o.xfmt?o.xfmt(v):(o.xt&&o.xt[idx])||'';
+      const anchor=k===0?'start':k===nt-1?'end':'middle';
+      s+=`<text x="${tx.toFixed(1)}" y="${H-7}" text-anchor="${anchor}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(label)}</text>`;
+    }
+  }
   meta.forEach((m,ri)=>{
     const r=m.r,yTop=PT+ri*(RH+RG),yBot=yTop+RH;
     const Y=v=>yBot-((v-m.lo)/(m.hi-m.lo))*RH;
+    const segs=ys=>{
+      const out=[];let i=0;
+      while(i<n){
+        if(!Number.isFinite(ys[i])){i++;continue}
+        let j=i;while(j+1<n&&Number.isFinite(ys[j+1]))j++;
+        if(j>i){let d='';for(let k=i;k<=j;k++)d+=(k===i?'M ':' L ')+X(k).toFixed(1)+' '+Y(ys[k]).toFixed(1);out.push({d,i,j})}
+        else out.push({i,j,single:true,v:ys[i]});
+        i=j+1;
+      }
+      return out;
+    };
     if(r.lo&&r.hi){
       let top='',bot='';
       for(let i=0;i<n;i++){
@@ -2455,23 +2800,27 @@ function trendStack(id,o){
       }
       if(top)s+=`<path d="${top+bot} Z" fill="${withAlpha(r.color,.14)}"/>`;
     }
-    let seg=null;
-    const flush=()=>{
-      if(!seg||!seg.pts.length){seg=null;return}
-      const pts=seg.pts;
-      if(pts.length>1)s+=`<path d="M ${pts.map(p=>p[0]+' '+p[1]).join(' L ')} L ${pts[pts.length-1][0]} ${yBot.toFixed(1)} L ${pts[0][0]} ${yBot.toFixed(1)} Z" fill="${withAlpha(r.color,.12)}"/>`;
-      s+=`<path d="M ${pts.map(p=>p[0]+' '+p[1]).join(' L ')}" fill="none" stroke="${r.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
-      seg=null;
-    };
-    for(let i=0;i<n;i++){
-      const v=r.ys[i]; if(!Number.isFinite(v)){flush();continue}
-      (seg=seg||{pts:[]}).pts.push([X(i).toFixed(1),Y(v).toFixed(1)]);
+    if(m.has){
+      segs(m.sm||r.ys).forEach(seg=>{
+        if(seg.single){s+=`<circle cx="${X(seg.i).toFixed(1)}" cy="${Y(seg.v).toFixed(1)}" r="3" fill="${r.color}"/>`;return}
+        s+=`<path d="${seg.d} L ${X(seg.j).toFixed(1)} ${yBot.toFixed(1)} L ${X(seg.i).toFixed(1)} ${yBot.toFixed(1)} Z" fill="${withAlpha(r.color,.12)}"/>`;
+        s+=`<path d="${seg.d}" fill="none" stroke="${r.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      });
+      if(m.sm)segs(r.ys).forEach(seg=>{
+        if(seg.single){s+=`<circle cx="${X(seg.i).toFixed(1)}" cy="${Y(seg.v).toFixed(1)}" r="2.4" fill="${r.color}" opacity=".4"/>`;return}
+        s+=`<path d="${seg.d}" fill="none" stroke="${r.color}" stroke-width="1" stroke-opacity=".34" stroke-linejoin="round" stroke-linecap="round"/>`;
+      });
+      for(let i=n-1;i>=0;i--){const v=r.ys[i]; if(Number.isFinite(v)){s+=`<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.2" fill="${r.color}" stroke="${card}" stroke-width="1.5"/>`;break}}
     }
-    flush();
-    for(let i=n-1;i>=0;i--){const v=r.ys[i]; if(Number.isFinite(v)){s+=`<circle cx="${X(i).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.2" fill="${r.color}" stroke="${card}" stroke-width="1.5"/>`;break}}
     s+=`<line x1="${x0}" x2="${x1}" y1="${yBot}" y2="${yBot}" stroke="${cssVar('--line')}" stroke-width="1"/>`;
-    s+=`<text x="${x1+8}" y="${(Y(m.hi)+4).toFixed(1)}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(m.fmt(m.hi))}</text>`;
-    s+=`<text x="${x1+8}" y="${(yBot+3).toFixed(1)}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(m.fmt(m.lo))}</text>`;
+    if(m.has){
+      if(m.flat){
+        s+=`<text x="${x1+8}" y="${Math.min(yBot-2,Y(m.dHi)-4).toFixed(1)}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(m.fmt(m.dHi))}</text>`;
+      }else{
+        s+=`<text x="${x1+8}" y="${Math.max(yTop+9,Y(m.dHi)+4).toFixed(1)}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(m.fmt(m.dHi))}</text>`;
+        s+=`<text x="${x1+8}" y="${(yBot+3).toFixed(1)}" font-size="10.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(m.fmt(m.dLo))}</text>`;
+      }
+    }else s+=`<text x="${x1-4}" y="${(yTop+32).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${sub2}">暂无采样</text>`;
     let cur=null; for(let i=n-1;i>=0;i--){if(Number.isFinite(r.ys[i])){cur=r.ys[i];break}}
     s+=`<text x="0" y="${(yTop+13).toFixed(1)}" font-size="11.5" fill="${sub}">${esc(r.name)}</text>`;
     s+=`<text x="0" y="${(yTop+39).toFixed(1)}" font-size="19" font-weight="700" fill="${ink}" style="font-variant-numeric:tabular-nums">${cur==null?'—':esc(fmt(cur,r.digits??1))}<tspan font-size="11" font-weight="500" fill="${sub}" dx="3">${esc(r.unit||'')}</tspan></text>`;
@@ -2482,9 +2831,16 @@ function trendStack(id,o){
   svg.addEventListener('mousemove',e=>{
     const r=svg.getBoundingClientRect(),px=(e.clientX-r.left)*(W/r.width);
     if(px<x0-6||px>x1+6||e.clientY<r.top||e.clientY>r.bottom){ov.innerHTML='';hideTip();return}
-    const i=Math.max(0,Math.min(n-1,Math.round((px-x0)/plotW*(n-1)))),cx=X(i);
+    let i=0;
+    if(n<2)i=0;
+    else if(numeric){
+      const xv=xmin+Math.max(0,Math.min(1,(px-x0)/plotW))*xspan;
+      let bd=Infinity;
+      xs.forEach((d,k)=>{const dd=Math.abs(d-xv);if(dd<bd){bd=dd;i=k}});
+    }else i=Math.max(0,Math.min(n-1,Math.round((px-x0)/plotW*(n-1))));
+    const cx=X(i);
     let g=`<line x1="${cx.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${PT}" y2="${H-PB}" stroke="${sub}" stroke-width="1" stroke-dasharray="3 3" opacity=".65"/>`;
-    let html=`<b>${esc((o.labels&&o.labels[i])||(o.xt&&o.xt[i])||'')}</b>`;
+    let html=`<b>${esc((o.labels&&o.labels[i])||(o.xt&&o.xt[i])||(o.xfmt?o.xfmt(xs[i]):''))}</b>`;
     let any=false;
     meta.forEach((m,ri)=>{
       const r=m.r,yTop=PT+ri*(RH+RG),yBot=yTop+RH,Y=v=>yBot-((v-m.lo)/(m.hi-m.lo))*RH;
@@ -2493,6 +2849,7 @@ function trendStack(id,o){
         any=true;
         g+=`<circle cx="${cx.toFixed(1)}" cy="${Y(v).toFixed(1)}" r="4.2" fill="${card}" stroke="${r.color}" stroke-width="2.2"/>`;
         html+=`<br><span style="color:${r.color}">●</span> ${esc(r.name)} <b>${esc(fmt(v,r.digits??1))}</b> ${esc(r.unit||'')}`;
+        if(m.sm&&Number.isFinite(m.sm[i])&&Math.abs(m.sm[i]-v)>Math.pow(10,-(r.digits??1))/2)html+=` <span style="color:${sub2}">（趋势 ${esc(fmt(m.sm[i],r.digits??1))}）</span>`;
         if(r.lo&&r.hi&&Number.isFinite(r.lo[i])&&Number.isFinite(r.hi[i])&&r.lo[i]!==r.hi[i])html+=` <span style="color:${sub2}">（${esc(fmt(r.lo[i],r.digits??1))}–${esc(fmt(r.hi[i],r.digits??1))}）</span>`;
       }else html+=`<br><span style="color:${sub2}">●</span> ${esc(r.name)} —`;
     });
@@ -2840,7 +3197,7 @@ function redraw(){
 function resetSession(){
   $("#nodeDist").replaceChildren();
   hideNodeTools();
-  for(const el of $$('.chart,#sigmaTable,#lossLegend,#nodeGrid,#heatMeta,#sigmaWinMeta,#lossNote,#lossSub,#sigMeanMeta,#chSigmaHeat,#sigmaLegend,#lossMeta,#sigmaMeta,#memTable,#clusterStats,#fixedGal,#validGal'))el.replaceChildren();
+  for(const el of $$('.chart,.pstats,#sigmaTable,#lossLegend,#nodeGrid,#heatMeta,#sigmaWinMeta,#lossNote,#lossSub,#sigMeanMeta,#chSigmaHeat,#sigmaLegend,#lossMeta,#sigmaMeta,#memTable,#clusterStats,#fixedGal,#validGal'))el.replaceChildren();
   for(const btn of $$('#lossTabs button,#sigmaTabs button'))btn.onclick=null;
   lossView='all';sigmaView='rel';sigmaScope='all';sigmaScopeAuto=true;$('#sigmaScope').hidden=true;
   $('#sampleNotes').hidden=true;$('#computeNotes').hidden=true;
