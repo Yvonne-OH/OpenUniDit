@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <clipPath id="cube">
+      <path d="M29 1.73Q32 0 35 1.73L57 14.43Q60 16.16 60 19.63V44.37Q60 47.84 57 49.57L35 62.27Q32 64 29 62.27L7 49.57Q4 47.84 4 44.37V19.63Q4 16.16 7 14.43Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#cube)">
+    <path fill="#FF7416" d="M0 0H64V64H0Z"/>
+    <path fill="#D6350C" d="M32 31 64 12V64H32Z"/>
+    <path fill="#FFBF49" d="M0 0H64V13.52L32 32 0 13.52Z"/>
+  </g>
+</svg>
