@@ -19,6 +19,8 @@ class Results:
 def main():
     module,name=sys.argv[1].split(':',1)
     target=getattr(importlib.import_module(module),name)
+    # Let the scheduler start more workers before this one's HTTP GET returns.
+    print('BOS_PREFETCH_READY', flush=True)
     target(Commands(),Results())
 
 

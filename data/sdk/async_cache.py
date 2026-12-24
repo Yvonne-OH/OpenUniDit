@@ -124,6 +124,7 @@ class _PipeCommands:
 
 class _PipeResults:
     def __init__(self,stream):
+        self.ready = False
         self.stream=stream;self.buffer=b''
         os.set_blocking(stream.fileno(),False)
     def get_nowait(self):
@@ -133,6 +134,9 @@ class _PipeResults:
         except BlockingIOError:pass
         while b'\n' in self.buffer:
             line,self.buffer=self.buffer.split(b'\n',1)
+            if line == b'BOS_PREFETCH_READY':
+                self.ready = True
+                continue
             if line.startswith(b'BOS_PREFETCH_RESULT '):
                 return json.loads(line[len(b'BOS_PREFETCH_RESULT '):])
         if len(self.buffer)>65536:raise PrefetchFailure('Invalid BOS worker result protocol')
@@ -152,6 +156,10 @@ class DownloadProcess:
             raise PrefetchFailure('BOS worker target must have an importable module name')
         target=module+':'+self.worker_target.__name__
         env=dict(os.environ)
+        # The pod's usercustomize imports Torch over PFS. Keep fault tolerance
+        # in the trainer and pass its import paths explicitly to SDK children.
+        env['PYTHONNOUSERSITE'] = '1'
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
         root=str(Path(__file__).resolve().parents[2])
         env['PYTHONPATH']=os.pathsep.join(dict.fromkeys([root,*map(str,sys.path)]))
         self.process=subprocess.Popen([sys.executable,'-m','data.sdk.async_download_worker',target],

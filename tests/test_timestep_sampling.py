@@ -15,7 +15,18 @@ CONFIG = Path(__file__).resolve().parents[1] / "configs/stage_1_5b_qwen35_9b_tar
 class TimestepSamplingTest(unittest.TestCase):
     def test_default_yaml_and_legacy_rng(self):
         scheduler = yaml.safe_load(CONFIG.read_text())["scheduler"]
-        for config in (scheduler, {"shift": 3}):
+        self.assertEqual(scheduler["timestep_sampling"], "logit_normal")
+        self.assertIs(scheduler["dynamic_shift"], False)
+        self.assertEqual(scheduler["validation_shift"], 3.0)
+        x = torch.empty(17, 4, 1, 8, 8, dtype=torch.bfloat16)
+        torch.manual_seed(21)
+        expected = torch.sigmoid(torch.randn(len(x)) * 1.5 + math.log(3.0))
+        noise = torch.randn_like(x)
+        torch.manual_seed(21)
+        self.assertTrue(torch.equal(TrainingSigmaSampler(scheduler)(x, (1, 1, 1)), expected))
+        self.assertTrue(torch.equal(torch.randn_like(x), noise))
+
+        for config in (dict(scheduler, timestep_sampling="uniform"), {"shift": 3}):
             sampler = TrainingSigmaSampler(config)
             x = torch.empty(17, 4, 1, 8, 8, dtype=torch.bfloat16)
             torch.manual_seed(21)

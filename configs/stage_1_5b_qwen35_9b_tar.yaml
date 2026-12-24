@@ -45,8 +45,9 @@ ema:
 
 model:
   # true：Dense DiT dual/basis 按 mask 打包文本和图像，有效行参与计算；feature_layers 仍走完整矩形序列。
-  # false：使用原 dense 路径。回退时设为 false 后重新启动，沿用同一权重。
-  packed_dit: false
+  # false：使用原 dense 路径。回退到 dense 时同时关闭 packed_dit 和 fused_ops，沿用同一权重。
+  packed_dit: true
+  fused_ops: true  # Packed BF16 Triton RoPE, AdaLN affine and gated residual; native RMSNorm
   activation_checkpointing: false
   activation_checkpointing_ratio: 0.65  # 仅在重新开启激活重算时使用
   adaln_type: basis
@@ -93,8 +94,8 @@ components:
 scheduler:
   type: flow_matching
   num_train_timesteps: 1000
-  # 训练默认保持 uniform + 固定 shift。试验组合可改为 logit_normal、shift: 2.5、dynamic_shift: true。
-  timestep_sampling: uniform  # uniform | logit_normal
+  # 主训使用 Logit-Normal 和固定 shift，动态偏移保持关闭。
+  timestep_sampling: logit_normal  # uniform | logit_normal
   shift: 3.0  # 基准 shift，logit_normal 的均值参数为 ln(有效 shift)，无需再做一次偏移
   logit_std: 1.5  # 仅对 logit_normal 生效
   dynamic_shift: false  # 两种采样都可独立开启，按每张目标图的 latent patch 数 N 调节
@@ -323,7 +324,7 @@ dataset:
     backoff_base_seconds: 0.5
     backoff_max_seconds: 4
     retry_budget_seconds: 40
-    sample_deadline_seconds: 45
+    sample_deadline_seconds: 60  # Includes BOS worker startup and retries.
     # 2026-12-02: independent BOS downloads; original finite batch quotas/cursor.
     # Enable together with bos_dataset.enabled; requires ready_data_pipeline=true.
     async_prefetch:
@@ -332,7 +333,7 @@ dataset:
       # PFS exhausted + no decoded BOS ready => save remaining quotas and finish early.
       mode: pfs_backed
       node_shared_cache: true  # 2026-12-03: node-scoped cache; BOS remains disabled
-      download_concurrency_per_node: 32  # Node-wide limit; 4 request slots per rank on 8 GPUs.
+      download_concurrency_per_node: 48  # 6 request slots per rank on 8 GPUs.
       read_range: image  # Fetch the selected image bytes; both captions share the cache entry.
       coalesce_ranges: true  # 2026-12-04: merge nearby pending ranges within the same TAR on each node.
       lookahead_batches: 128
@@ -376,14 +377,14 @@ dataset:
     512_square: 0.40
     512x384: 0.30
     384x512: 0.25
-  # 各桶每卡 4 张，累积 4 次。160 卡每次更新共 2560 张。
+  # 各桶每卡 5 张，累积 3 次。256 卡每次更新共 3840 张。
   bucket_batch_sizes:
-    256_square: 4
-    256x192: 4
-    192x256: 4
-    512_square: 4
-    512x384: 4
-    384x512: 4
+    256_square: 5
+    256x192: 5
+    192x256: 5
+    512_square: 5
+    512x384: 5
+    384x512: 5
 
 validation:
   enabled: true
@@ -549,7 +550,7 @@ training:
   enabled: true
   t2v_only: true
   cfg_dropout: 0.1
-  batch_size_per_device: 4
+  batch_size_per_device: 5
   cpu_cfg_dropout: true
   sort_microbatches_by_cost: true
   prefetch_sorted_first: true  # 跨步预取按成本排序后的首个微批，保持原始采样顺序
@@ -583,7 +584,7 @@ training:
   weight_decay: 0.005
   lr_scheduler: cosine
   lr_warmup_steps: 500
-  gradient_accumulation_steps: 4
+  gradient_accumulation_steps: 3
   checkpointing_steps: 2000
   state_checkpoints_keep: 1
   resume_mode: state  # 从本项目最新完整 DeepSpeed state 续训

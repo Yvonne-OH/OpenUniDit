@@ -202,11 +202,18 @@ def _situ(hidden, gate):
 
 
 def _packed_attention(block, y, cos, sin, sequence):
-    q, k, v = block.qkv(y).unflatten(-1, (3, block.heads, -1)).unbind(1)
-    q = block.q_norm(q).float()
-    k = block.k_norm(k).float()
-    q = (q * cos + rotate_half(q) * sin).to(v.dtype)
-    k = (k * cos + rotate_half(k) * sin).to(v.dtype)
+    qkv = block.qkv(y).unflatten(-1, (3, block.heads, -1))
+    q, k, v = qkv.unbind(1)
+    q, k = block.q_norm(q), block.k_norm(k)
+    if (getattr(block, "fused_ops", False) and qkv.is_cuda and qkv.numel()
+            and q.dtype == k.dtype == v.dtype == torch.bfloat16
+            and qkv.shape[-1] == 128 and block.heads <= 32):
+        from .fused_rope import packed_rope
+        q, k = packed_rope(q, k, cos[:, 0], sin[:, 0])
+    else:
+        q, k = q.float(), k.float()
+        q = (q * cos + rotate_half(q) * sin).to(v.dtype)
+        k = (k * cos + rotate_half(k) * sin).to(v.dtype)
     return sequence.attention(q, k, v, _fa3_varlen if _FA3 else None).flatten(1)
 
 
@@ -410,8 +417,16 @@ class GigaBlock(nn.Module):
         image_params = self.mod_img(cond).chunk(6, -1)
         text_params = self.mod_txt(cond, attention_input_only=bool(image_output_only))
         text_params = text_params.chunk(2 if image_output_only else 6, -1)
-        params = [layout.coefficients(i, t) for i, t in zip(image_params, text_params)]
-        y = layout.modulate(self.norm1(x), params[1], params[0])
+        fused = (getattr(self, "fused_ops", False) and x.is_cuda and x.dtype == torch.bfloat16
+                 and x.shape[-1] <= 4096 and self.norm1.weight.dtype == self.norm2.weight.dtype == x.dtype
+                 and image_params[0].dtype == text_params[0].dtype == x.dtype)
+        if fused:
+            from .fused_modulation import gated_residual, modulated_norm
+            params = tuple(zip(image_params, text_params))
+            y = modulated_norm(x, self.norm1.weight, params[1], params[0], layout)
+        else:
+            params = [layout.coefficients(i, t) for i, t in zip(image_params, text_params)]
+            y = layout.modulate(self.norm1(x), params[1], params[0])
         attended = _packed_attention(self, y, cos, sin, layout.sequence)
         if image_output_only:
             # No reference/text query needs a residual or FFN after the last attention.
@@ -421,6 +436,10 @@ class GigaBlock(nn.Module):
             x = self._gated_residual(x, self.out(a), image_params[2])
             y = self._norm_mod(x, self.norm2, image_params[4], image_params[3])
             return self._gated_residual(x, self._ff(y, None), image_params[5])
+        if fused:
+            x = gated_residual(x, self.out(attended), params[2], layout)
+            y = modulated_norm(x, self.norm2.weight, params[4], params[3], layout)
+            return gated_residual(x, self._ff(y, None), params[5], layout)
         x = layout.residual(x, self.out(attended), params[2])
         y = layout.modulate(self.norm2(x), params[4], params[3])
         return layout.residual(x, self._ff(y, None), params[5])
@@ -465,7 +484,7 @@ class GigaExpTransformer(nn.Module):
                  rope_axes_dims=(32, 32, 32, 32), patch_size=(1, 1, 1), mod_adaln=False,
                  text_trans=False, adaln_type=None, adaln_rank=64, moe=None,
                  activation_checkpointing=False, activation_checkpointing_ratio=1.0, final_image_only=False, reference_conditioning=False, max_conditioned_tokens=None,
-                 packed_dit=False):
+                 packed_dit=False, fused_ops=False):
         super().__init__()
         # 激活检查点: 高分辨率桶 (720p/1024/1080p) 训练必需, 见 forward 内 use_ckpt 注释
         self.activation_checkpointing = bool(activation_checkpointing)
@@ -497,6 +516,11 @@ class GigaExpTransformer(nn.Module):
         self.mod_adaln = adaln_type in ("dual", "basis")
         if not isinstance(packed_dit, bool):
             raise TypeError("model.packed_dit must be a boolean")
+        if not isinstance(fused_ops, bool):
+            raise TypeError("model.fused_ops must be a boolean")
+        if fused_ops and not packed_dit:
+            raise ValueError("model.fused_ops requires packed_dit")
+        self.fused_ops = fused_ops
         self.packed_dit = packed_dit
         if packed_dit and (not self.mod_adaln or moe):
             raise ValueError("packed_dit requires a dense dual/basis model")
@@ -563,6 +587,11 @@ class GigaExpTransformer(nn.Module):
                                                adaln_rank=self.adaln_rank,
                                                moe=block_moe_cfg if self.moe_layer_ids is not None and i in set(self.moe_layer_ids) else None)
                                      for i in range(layers)])
+        for block in self.blocks:
+            block.fused_ops = fused_ops
+        if self.text_trans is not None:
+            for block in self.text_refiner.blocks:
+                block.fused_ops = fused_ops
         # MoE 统计收集器按层命名 (纯数字, moe_visualization 按数值排序画 per-layer 曲线)
         for idx, block in enumerate(self.blocks):
             if isinstance(block.ff, MoEFFN):
@@ -695,7 +724,8 @@ class GigaExpTransformer(nn.Module):
             if mask.shape != text.shape[:2]:
                 raise ValueError("text_mask must match the text batch and sequence dimensions")
             bound = MAX_SEQLEN_IMAGE if t == 1 else MAX_SEQLEN_VIDEO
-            pack = PackedLayout(mask, n_img, target_tokens, bound)
+            pack = PackedLayout(mask, n_img, target_tokens, bound,
+                                fused_ops=self.fused_ops and image.is_cuda)
             text = self.text_in(text[pack.text_rows])
             if self.text_trans is not None:
                 positions = pack.text_rows[1] + n_img

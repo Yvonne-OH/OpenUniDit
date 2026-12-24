@@ -34,7 +34,7 @@ class SequenceLayout:
 
 
 class PackedLayout:
-    def __init__(self, mask, visual, target, bound):
+    def __init__(self, mask, visual, target, bound, fused_ops=False):
         batch, length = mask.shape
         if visual + length > bound:
             raise ValueError(f"Packed sequence exceeds RoPE/FA3 bound {bound}")
@@ -45,6 +45,11 @@ class PackedLayout:
         self.text = SequenceLayout.from_lengths([n for n in sizes if n], device, max(length, 1))
         self.sequence = SequenceLayout.from_lengths([visual + n for n in sizes], device, bound)
         self.text_sizes = sizes
+        self.visual = visual
+        if fused_ops:
+            # Build once, outside activation checkpointing. Match the FA3 row order.
+            self.batch_ids = torch.arange(batch, device=device, dtype=torch.int32).repeat_interleave(
+                self.sequence.offsets.diff(), output_size=batch * visual + self.text_rows[0].numel())
         self.segments = tuple(n for size in sizes for n in (visual, size))
         visual_pos = torch.arange(visual, device=device)
         text_pos = self.text_rows[1] + visual

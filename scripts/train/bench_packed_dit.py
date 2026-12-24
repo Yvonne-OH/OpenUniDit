@@ -216,6 +216,8 @@ def main():
         try:
             if args.zero2:
                 cfg["model"]["packed_dit"] = args.zero2 == "packed"
+                if not cfg["model"]["packed_dit"]:
+                    cfg["model"]["fused_ops"] = False
             model = build_diffusion_model(cfg)
         finally:
             torch.set_default_dtype(torch.float32)

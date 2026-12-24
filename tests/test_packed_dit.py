@@ -115,27 +115,40 @@ class PackedDiTTest(unittest.TestCase):
                 with self.subTest(lengths=lengths, checkpoint=ckpt, final=final):
                     self.compare_case(lengths, ckpt, final, ref, gaps, unmasked)
 
+    def test_fused_ops_config(self):
+        with torch.device("meta"):
+            with self.assertRaisesRegex(ValueError, "requires packed_dit"):
+                GigaExpTransformer(fused_ops=True)
+            with self.assertRaisesRegex(TypeError, "must be a boolean"):
+                GigaExpTransformer(fused_ops="false")
+        _, packed = model_pair()
+        self.assertFalse(packed.fused_ops)
+
     def test_training_configs_dispatch(self):
         root = Path(__file__).resolve().parents[1]
         for suffix in ("tar", "t2i_ref2i_tar"):
             cfg = yaml.safe_load((root / "configs" / f"stage_1_5b_qwen35_9b_{suffix}.yaml").read_text())
             # 生产配置默认值可能是 true；两种模式都显式构造后再核对派发表。
-            cfg["model"]["packed_dit"] = False
+            cfg["model"].update(packed_dit=False, fused_ops=False)
             with torch.device("meta"):
                 dense = build_diffusion_model(cfg)
-                cfg["model"]["packed_dit"] = True
+                cfg["model"].update(packed_dit=True, fused_ops=True)
                 packed = build_diffusion_model(cfg)
                 self.assertFalse(dense.packed_dit)
                 self.assertTrue(packed.packed_dit)
+                self.assertTrue(packed.fused_ops)
+                self.assertTrue(all(b.fused_ops for b in packed.blocks))
+                if packed.text_trans is not None:
+                    self.assertTrue(all(b.fused_ops for b in packed.text_refiner.blocks))
                 self.assertEqual(dense.semantic_metadata(), packed.semantic_metadata())
                 self.assertEqual({k: v.shape for k,v in dense.state_dict().items()},
                                  {k: v.shape for k,v in packed.state_dict().items()})
             # Same configuration entry point with reduced dimensions permits real forwards.
             cfg["model"].update(dim=64, heads=2, layers=2, ffn_dim=128, text_dim=16,
                                 rope_axes_dims=[8]*4, text_trans={"layers": 2, "heads": 2})
-            cfg["model"]["packed_dit"] = False
+            cfg["model"].update(packed_dit=False, fused_ops=False)
             dense = build_diffusion_model(cfg)
-            cfg["model"]["packed_dit"] = True
+            cfg["model"].update(packed_dit=True, fused_ops=True)
             packed = build_diffusion_model(cfg)
             packed.load_state_dict(dense.state_dict(), strict=True)
             inputs = (torch.randn(2, 48, 1, 2, 3), torch.rand(2), torch.randn(2, 7, 16),

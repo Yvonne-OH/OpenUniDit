@@ -46,6 +46,10 @@ def _launch(root, concurrency):
         except BlockingIOError:
             return None
         env = dict(os.environ)
+        # The pod's usercustomize imports Torch over PFS. Keep fault tolerance
+        # in the trainer and pass its import paths explicitly to SDK children.
+        env['PYTHONNOUSERSITE'] = '1'
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
         repo = str(Path(__file__).resolve().parents[2])
         env['PYTHONPATH'] = os.pathsep.join(dict.fromkeys([repo, *map(str, sys.path)]))
         return subprocess.Popen(
@@ -249,10 +253,18 @@ def _complete(live, outcomes, completed):
         completed[request] = request_id
 
 
+def _startup_slots(free, starting):
+    """Reuse warm workers first. Allow at most four concurrent Python startups per node."""
+    warm = [w for w in free if w.process is not None]
+    cold = [w for w in free if w.process is None]
+    return warm + cold[:max(0, 4 - starting)]
+
+
 def _serve(root, concurrency):
     from .async_cache import DownloadProcess, PrefetchFailure, endpoint_failure
     workers = [DownloadProcess() for _ in range(concurrency)]
     active = {}
+    starting = set()
     last_scheduled = {}
     completed = {}
     sequence = 0
@@ -282,6 +294,8 @@ def _serve(root, concurrency):
                     try:
                         result = worker.poll()
                     except queue.Empty:
+                        if worker.results.ready:
+                            starting.discard(worker)
                         continue
                     except (OSError, ValueError, PrefetchFailure):
                         worker.close()
@@ -294,9 +308,11 @@ def _serve(root, concurrency):
                                             if not outcome[0] and endpoint_failure(*outcome[1:])),
                                            next((outcome for outcome in live_outcomes if outcome[0]), live_outcomes[0]))
                 gate.finish(worker, result_for_gate, now)
+                starting.discard(worker)
                 del active[worker]
 
-            free = gate.limit([worker for worker in workers if worker not in active], active, now)
+            free = _startup_slots([w for w in workers if w not in active], len(starting))
+            free = gate.limit(free, active, now)
             if free:
                 busy_slots = {job[0] for jobs in active.values() for job in jobs}
                 busy_blocks = {job[3] for jobs in active.values() for job in jobs}
@@ -335,6 +351,7 @@ def _serve(root, concurrency):
                         break
                     # A recovering endpoint gets one exact request as a probe.
                     jobs = [choice] if gate.retry_at else _take_group(choice, pending, busy_blocks)
+                    cold = worker.process is None
                     try:
                         if len(jobs) == 1:
                             worker.submit(choice[2])
@@ -344,6 +361,8 @@ def _serve(root, concurrency):
                         worker.close()
                         _complete(jobs, [(False, 'PrefetchDeadline', None)] * len(jobs), completed)
                     else:
+                        if cold:
+                            starting.add(worker)
                         gate.started(worker)
                         active[worker] = jobs
                         busy_blocks.update(job[3] for job in jobs)

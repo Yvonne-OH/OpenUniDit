@@ -1629,6 +1629,8 @@ def main(cleanup):
     def build_engine():
         # model.type 分发 (缺省 giga = GigaExpTransformer): wan5b_ss 为 Wan2.2 5B 单流化结构
         model = build_diffusion_model(cfg).to(device, dtype=dtype)
+        if rank == 0 and getattr(model, "fused_ops", False):
+            logger.info("Packed DiT configured fused_ops=true (BF16 Triton RoPE, AdaLN affine, gated residual, native RMSNorm)")
         model.giga_text_encoder_metadata = text_encoder_metadata(tc)
         if getattr(model, "has_moe", False):
             # router 要求全 fp32: .to(bf16) 会把 gate 一并降精度, 这里回浮 (权重常驻 fp32)

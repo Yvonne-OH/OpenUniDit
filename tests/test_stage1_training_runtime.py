@@ -111,7 +111,7 @@ class RuntimeTests(unittest.TestCase):
         new.step()
         self.assertEqual(new.adam.state[model.weight]["step"].item(), 2)
 
-    def test_dense_training_config(self):
+    def test_packed_training_config(self):
         import yaml
         ns = helper_namespace()
         ns["ROOT"] = SOURCE.parents[2]
@@ -121,7 +121,15 @@ class RuntimeTests(unittest.TestCase):
             self.assertIs(cfg["training"][key], True)
         for size in (16, 256):
             ds = ns["build_deepspeed_config"](cfg, size)
-            self.assertEqual(ds["train_batch_size"], 16 * size)
+            self.assertIs(cfg["model"]["packed_dit"], True)
+            self.assertIs(cfg["model"]["fused_ops"], True)
+            self.assertEqual(set(cfg["dataset"]["bucket_batch_sizes"].values()), {5})
+            self.assertEqual(ds["train_micro_batch_size_per_gpu"], 5)
+            self.assertEqual(ds["gradient_accumulation_steps"], 3)
+            self.assertEqual(ds["train_batch_size"], 15 * size)
+            legacy = dict(cfg, training=dict(cfg["training"], batch_size_per_device=4,
+                                             gradient_accumulation_steps=4))
+            self.assertEqual(ns["build_deepspeed_config"](legacy, size)["train_batch_size"], 16 * size)
             self.assertIs(ds["prescale_gradients"], True)
             zero = ds["zero_optimization"]
             self.assertEqual(zero["stage"], 2)
