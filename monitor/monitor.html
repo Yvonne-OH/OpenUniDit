@@ -1020,6 +1020,21 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
 .ibLv{display:block;font-size:10px;line-height:1.3;color:var(--sub2);font-weight:400;margin-top:1px;white-space:nowrap}
 .ibTile.isStale .ibPip.stale{background:transparent;border:1.5px dashed var(--sub2);opacity:.75}
 .ibEvSub{display:block;font-size:10.5px;color:var(--sub);margin-top:2px}
+.ibStatPill.info{color:var(--blue);background:rgba(0,113,227,.10);border-color:rgba(0,113,227,.22)}
+.ibStatPill.info i{background:var(--blue)}
+:root[data-theme=dark] .ibStatPill.info{color:#6eb6ff;background:rgba(64,156,255,.15);border-color:rgba(64,156,255,.30)}
+.ibBadge.info{color:var(--blue);background:rgba(0,113,227,.11)}
+:root[data-theme=dark] .ibBadge.info{color:#6eb6ff;background:rgba(64,156,255,.18)}
+.foldCell.guardOk{background:rgba(0,113,227,.26);border:1.3px solid var(--blue);opacity:.92}
+:root[data-theme=dark] .foldCell.guardOk{background:rgba(64,156,255,.30);border-color:#6eb6ff}
+.ibTile.isGuardOnly .ibPip.guardOk{background:var(--blue);opacity:.72}
+.ibInfoNote{margin:10px 0 0;padding:10px 12px;border-radius:10px;background:rgba(0,113,227,.07);border:1px solid rgba(0,113,227,.22);font-size:12px;line-height:1.55;color:var(--ink)}
+.ibInfoNote b{color:var(--blue)}
+:root[data-theme=dark] .ibInfoNote{background:rgba(64,156,255,.11);border-color:rgba(64,156,255,.28)}
+:root[data-theme=dark] .ibInfoNote b{color:#6eb6ff}
+.foldPill.info{color:var(--blue);background:rgba(0,113,227,.08);border-color:rgba(0,113,227,.22)}
+.foldPill.info i{background:var(--blue)}
+:root[data-theme=dark] .foldPill.info{color:#6eb6ff;background:rgba(64,156,255,.14);border-color:rgba(64,156,255,.28)}
 #ibEvAlerts table.ibEvTbl td:nth-child(5){white-space:normal;min-width:190px;max-width:340px;line-height:1.4}
 
 </style>
@@ -1046,7 +1061,7 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
     <span id="updTime">加载中…</span>
     <button class="btn" id="btnRefresh" type="button">立即刷新</button>
     <div id="modelMascot" title="Agent 模型形象" aria-label="当前 Agent 模型形象">
-      <span class="mAv" id="mAv"></span><span class="mName" id="mName">反重力</span>
+      <span class="mAv" id="mAv"></span><span class="mName" id="mName">Gemini</span>
     </div>
   </div>
 </div></header>
@@ -1369,7 +1384,8 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
         <div class="left">
           <div class="tabs" id="ibFilterTabs" role="group" aria-label="按 IB 状态筛选">
             <button type="button" data-ibf="all" aria-pressed="true">全部节点</button>
-            <button type="button" data-ibf="anom" aria-pressed="false">异常 / 缺失</button>
+            <button type="button" data-ibf="anom" aria-pressed="false">异常 / 未知</button>
+            <button type="button" data-ibf="guard" aria-pressed="false">仅缺流量</button>
             <button type="button" data-ibf="hist" aria-pressed="false">本轮掉线/丢弃</button>
           </div>
           <select id="ibSort" aria-label="IB 节点排序">
@@ -1382,7 +1398,8 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
           <span><i class="sw" style="background:var(--greenb)"></i>Active</span>
           <span><i class="sw" style="background:var(--orange)"></i>降速</span>
           <span><i class="sw" style="background:var(--redb)"></i>Down</span>
-          <span><i class="sw" style="border:1.5px dashed var(--sub2);background:none"></i>缺失/过期</span>
+          <span><i class="sw" style="background:var(--blue);opacity:.72"></i>Guard通·缺流</span>
+          <span><i class="sw" style="border:1.5px dashed var(--sub2);background:none"></i>未知/断采</span>
           <span><i class="sw dot" style="background:var(--orange);width:6px;height:6px"></i>角标=本轮累计 · 轮 掉/错丢</span>
         </div>
       </div>
@@ -4504,8 +4521,17 @@ function setIbOpen(open){
   if(ibFoldOpen&&IB_DATA)renderIB();
 }
 $('#ibFoldBtn')?.addEventListener('click',()=>setIbOpen(!ibFoldOpen));
+function ibNodeGuardOk(n){
+  const g=n?.guard_local_check;
+  return !!(n?.stale && g?.fresh && !(g.bad?.length) && !g.fault && !g.fatal);
+}
+function ibNodeGuardBad(n){
+  const g=n?.guard_local_check;
+  return !!(g?.fresh && ((g.bad?.length>0) || g.fault || g.fatal));
+}
 function ibCoverageStats(d){
   const s=d?.summary||{};
+  const nodes=d?.nodes||[];
   const expP=s.ports_expected||0;
   const actP=s.ports_active||0;
   const downP=s.ports_down||0;
@@ -4516,8 +4542,18 @@ function ibCoverageStats(d){
   const rateUnk=s.ports_rate_unknown||0;
   const covP=s.rate_covered_ports||0;
   const staleH=s.hosts_stale||0;
+  const guardOkNodes=nodes.filter(ibNodeGuardOk);
+  const guardOkH=guardOkNodes.length;
+  const guardOkP=guardOkNodes.reduce((acc,n)=>acc+(n.expected||8),0);
+  const guardBadH=nodes.filter(n=>n.stale&&ibNodeGuardBad(n)).length;
+  const guardOkHosts=new Set(guardOkNodes.map(n=>n.host_id));
+  const unverH=Math.max(0,staleH-guardOkH);
+  const unverP=Math.max(0,unkP-guardOkP);
+  const onlineP=actP+guardOkP;
+  const fullOnlineP=fullP+guardOkP;
   const complete=s.coverage_complete??(staleH===0&&unkP===0&&expP>0);
-  return {expP,actP,downP,degP,unkP,knownP,fullP,rateUnk,covP,staleH,complete};
+  const allHealthy=downP===0&&degP===0&&(s.active_anomalies||0)===0&&unverH===0&&unverP===0&&guardBadH===0&&expP>0;
+  return {expP,actP,downP,degP,unkP,knownP,fullP,rateUnk,covP,staleH,guardOkH,guardOkP,guardBadH,guardOkHosts,unverH,unverP,onlineP,fullOnlineP,complete,allHealthy};
 }
 function ibRangeTxt(lo,hi){
   if(lo==null||hi==null)return '';
@@ -4533,13 +4569,15 @@ function renderIbCover(d,allNodes){
   if(!allNodes.length){if(gaugeEl)gaugeEl.innerHTML='';if(metEl)metEl.innerHTML='';pills.innerHTML='';strip.innerHTML='';sum.textContent='等待 IB 采样数据';if(btn)btn.hidden=true;return}
   const s=d.summary||{}, c=ibCoverageStats(d), gs=d.guard_summary;
   if(btn){btn.hidden=false;btn.textContent=ibFoldOpen?'收起明细 ▴':`展开全部 ${allNodes.length} 节点 ▾`;}
-  const anomN=allNodes.filter(n=>n.down>0||n.degraded>0||n.stale||n.missing||n.new_anomalies>0).length;
+  const realAnomN=allNodes.filter(n=>n.down>0||n.degraded>0||n.new_anomalies>0||((n.stale||n.missing)&&!ibNodeGuardOk(n))).length;
   const histN=allNodes.filter(n=>n.hist_down>0||n.hist_err>0).length;
-  pills.innerHTML=[
+  const pillArr=[
     `<button type="button" class="foldPill muted" data-ibcf="all"><i></i>全部 ${allNodes.length}</button>`,
-    `<button type="button" class="foldPill ${anomN>0?(s.ports_down>0?'bad':'warn'):'ok'}" data-ibcf="anom"><i></i>异常 / 缺失 ${anomN}</button>`,
-    `<button type="button" class="foldPill hist" data-ibcf="hist"><i></i>本轮掉线/错丢 ${histN}</button>`
-  ].join('');
+    `<button type="button" class="foldPill ${realAnomN>0?(s.ports_down>0||c.guardBadH>0?'bad':'warn'):'ok'}" data-ibcf="anom"><i></i>异常 / 未知 ${realAnomN}</button>`
+  ];
+  if(c.guardOkH>0)pillArr.push(`<button type="button" class="foldPill info" data-ibcf="guard"><i></i>仅缺流量 ${c.guardOkH}</button>`);
+  pillArr.push(`<button type="button" class="foldPill hist" data-ibcf="hist"><i></i>本轮掉线/错丢 ${histN}</button>`);
+  pills.innerHTML=pillArr.join('');
   pills.querySelectorAll('[data-ibcf]').forEach(b=>b.addEventListener('click',()=>{
     ibFilter=b.dataset.ibcf;
     $$('#ibFilterTabs button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.ibf===ibFilter)));
@@ -4547,12 +4585,15 @@ function renderIbCover(d,allNodes){
   }));
   const sorted=allNodes.slice().sort((a,b)=>a.node-b.node);
   strip.innerHTML=sorted.map(n=>{
-    const cls=n.stale||n.missing?'stale':(n.down>0?'bad':(n.degraded>0||n.new_anomalies>0?'warn':''));
+    const gOk=ibNodeGuardOk(n);
+    const cls=gOk?'guardOk':(n.stale||n.missing?'stale':(n.down>0?'bad':(n.degraded>0||n.new_anomalies>0?'warn':'')));
     const hasH=n.hist_down>0||n.hist_err>0;
     const glc=n.guard_local_check?.fresh?` · Guard 本机 ${n.guard_local_check.bad?.length||n.guard_local_check.fault||n.guard_local_check.fatal?'报异常':`通过 ${n.guard_local_check.good} 次`}`:'';
-    const tip=n.stale
-      ?`node ${n.node} · ${n.host_id} · 本轮采集失败（当前 ${n.expected} 口状态/速率/流量未知 · ${n.last_ok_bjt?`本轮末次 ${n.last_ok_bjt}`:'本轮暂无有效采样'}）${glc}`
-      :`node ${n.node} · ${n.host_id} · 在线 ${n.active}/${n.expected} · ${n.rate_mode??'—'} Gbps · RX ${n.rx_sum!=null?n.rx_sum.toFixed(1):'—'} / TX ${n.tx_sum!=null?n.tx_sum.toFixed(1):'—'} GB/s${hasH?` · 本轮 掉${n.hist_down}/错丢${n.hist_err}`:''}${glc}`;
+    const tip=gOk
+      ?`node ${n.node} · ${n.host_id} · 仅缺流量采集（Guard 本机已确认 ${n.expected} 口 Active/LinkUp/400 Gbps · RX/TX 与错丢计数暂缺）${glc}`
+      :(n.stale
+        ?`node ${n.node} · ${n.host_id} · 本轮采集失败（当前 ${n.expected} 口状态/速率/流量未知 · ${n.last_ok_bjt?`本轮末次 ${n.last_ok_bjt}`:'本轮暂无有效采样'}）${glc}`
+        :`node ${n.node} · ${n.host_id} · 在线 ${n.active}/${n.expected} · ${n.rate_mode??'—'} Gbps · RX ${n.rx_sum!=null?n.rx_sum.toFixed(1):'—'} / TX ${n.tx_sum!=null?n.tx_sum.toFixed(1):'—'} GB/s${hasH?` · 本轮 掉${n.hist_down}/错丢${n.hist_err}`:''}${glc}`);
     return `<button type="button" class="foldCell ${cls}${hasH?' hist':''}${ibExpanded.has(n.host_id)?' picked':''}" data-ibjump="${esc(n.host_id)}" title="${esc(tip)}" aria-label="node ${n.node}"></button>`;
   }).join('');
   strip.querySelectorAll('[data-ibjump]').forEach(b=>b.addEventListener('click',()=>{
@@ -4563,47 +4604,56 @@ function renderIbCover(d,allNodes){
     setIbOpen(true);
     setTimeout(()=>{document.getElementById('ibDrawerBox')?.scrollIntoView({block:'nearest',behavior:'smooth'})},30);
   }));
-  const actPct=c.expP?(c.actP/c.expP*100):0;
-  const subTxt=c.complete&&c.downP===0&&c.degP===0?`${fmt(actPct,0)}% Active`:`${fmt(actPct,1)}% 有效`;
+  const onlinePct=c.expP?(c.onlineP/c.expP*100):0;
+  const subTxt=c.allHealthy?(c.guardOkP>0?'100% 在线':'100% Active'):`${fmt(onlinePct,1)}% 在线`;
   if(gaugeEl){
     gaugeEl.innerHTML=masterRingSvg([
-      {label:'Active 满速',v:c.fullP,color:cssVar('--greenb')},
+      {label:'Active 满速（实采）',v:c.fullP,color:cssVar('--greenb')},
+      {label:'Guard 本机正常（缺流量）',v:c.guardOkP,color:cssVar('--blue')},
       {label:'降速 / 速率未知',v:c.degP+c.rateUnk,color:cssVar('--orange')},
       {label:'Down 端口',v:c.downP,color:cssVar('--redb')},
-      {label:'采集缺失/未知',v:c.unkP,color:cssVar('--sub2')},
-    ],c.expP||256,String(c.actP),subTxt,`IB 端口总仪表：已知 ${c.knownP}/${c.expP}，Active ${c.actP}，满速 ${c.fullP}，未知 ${c.unkP}`);
+      {label:'未知/断采',v:c.unverP,color:cssVar('--sub2')},
+    ],c.expP||256,String(c.onlineP),subTxt,`IB 端口总仪表：实采满速 ${c.fullP}，Guard 本机正常 ${c.guardOkP}，未知 ${c.unverP}，共 ${c.expP}`);
   }
   if(metEl){
     const bwPerPort=(d.expected_rate_gbps||400)/8;
-    const covCap=c.covP*bwPerPort; // effective covered-port line rate
+    const covCap=c.covP*bwPerPort;
     const rx=s.rx_total_gbs, tx=s.tx_total_gbs;
     const rxR=ibRangeTxt(s.rx_min_gbs,s.rx_max_gbs), txR=ibRangeTxt(s.tx_min_gbs,s.tx_max_gbs);
-    const rateFoot=(c.complete&&c.degP===0&&c.downP===0&&c.rateUnk===0&&c.fullP===c.expP&&c.expP>0)
-      ?`全部 ${c.expP} 口满速`
-      :`有效 ${c.fullP}/${c.knownP} 口满速`+(c.degP?` · 降速 ${c.degP}`:'')+(c.rateUnk?` · 速率未知 ${c.rateUnk}`:'')+(c.unkP?` · 缺失 ${c.unkP}`:'');
-    const anomCount=(s.active_anomalies||0);
-    const anomBarCol=anomCount>0?cssVar('--redb'):(c.staleH>0?cssVar('--orange'):(s.hist_down_ports?cssVar('--brown'):cssVar('--greenb')));
-    const anomVal=c.staleH>0&&anomCount===0?`${c.staleH}<small>台缺失</small>`:`${fmtInt(anomCount)}<small>异常</small>`;
-    const anomFoot=c.staleH>0?`缺失 ${c.staleH} 台/${c.unkP} 口 · 本轮掉 ${s.hist_down_ports||0}`:`本轮掉线 ${s.hist_down_ports||0} 口（${histN} 台）`;
+    const rateFoot=(c.allHealthy&&c.guardOkP>0)
+      ?`全部 ${c.expP} 口满速（实采 ${c.fullP} + Guard ${c.guardOkP}）`
+      :(c.complete&&c.degP===0&&c.downP===0&&c.rateUnk===0&&c.fullP===c.expP&&c.expP>0
+        ?`全部 ${c.expP} 口满速`
+        :`有效 ${c.fullOnlineP}/${c.expP} 满速`+(c.degP?` · 降速 ${c.degP}`:'')+(c.rateUnk?` · 速率未知 ${c.rateUnk}`:'')+(c.unverP?` · 未知 ${c.unverP}`:''));
+    const anomCount=(s.active_anomalies||0)+c.guardBadH;
+    const anomLabel=c.unverH>0?'异常 · 采集未知':(c.guardOkH>0?'链路异常 · 采集':'本轮异常 · 掉线');
+    const anomBarCol=anomCount>0?cssVar('--redb'):(c.unverH>0?cssVar('--orange'):(c.guardOkH>0?cssVar('--blue'):(s.hist_down_ports?cssVar('--brown'):cssVar('--greenb'))));
+    const anomVal=c.unverH>0&&anomCount===0?`${c.unverH}<small>台未知</small>`:`${fmtInt(anomCount)}<small>异常</small>`;
+    const anomWidth=(anomCount>0||c.unverH>0)?100:(c.guardOkH>0?18:(s.hist_down_ports?28:0));
+    const anomFoot=c.unverH>0
+      ?`未知 ${c.unverH} 台/${c.unverP} 口 · 本轮掉 ${s.hist_down_ports||0}`
+      :(c.guardOkH>0?`仅 ${c.guardOkH} 台缺流量采集（Guard 已确认）`:`本轮掉线 ${s.hist_down_ports||0} 口（${histN} 台）`);
     metEl.innerHTML=[
       `<div class="foldMet"><span class="ml">有效接收 RX（${c.covP}/${c.expP}口）</span><span class="mv">${rx!=null?fmt(rx,1):'—'}<small>GB/s</small></span><div class="mbar"><i style="width:${rx!=null&&covCap>0?Math.min(100,rx/covCap*100).toFixed(1):0}%;background:${cssVar('--teal')}"></i></div><span class="mf">${rx!=null&&covCap>0?`占已采线速 ${fmt(rx/covCap*100,1)}%${rxR?` · 单口 ${rxR}`:''}`:'基线建立中'}</span></div>`,
       `<div class="foldMet"><span class="ml">有效发送 TX（${c.covP}/${c.expP}口）</span><span class="mv">${tx!=null?fmt(tx,1):'—'}<small>GB/s</small></span><div class="mbar"><i style="width:${tx!=null&&covCap>0?Math.min(100,tx/covCap*100).toFixed(1):0}%;background:${cssVar('--indigo')}"></i></div><span class="mf">${tx!=null&&covCap>0?`占已采线速 ${fmt(tx/covCap*100,1)}%${txR?` · 单口 ${txR}`:''}`:'基线建立中'}</span></div>`,
-      `<div class="foldMet"><span class="ml">协商速率基准</span><span class="mv">${fmt(d.expected_rate_gbps||400,0)}<small>Gbps</small></span><div class="mbar"><i style="width:${c.expP?Math.min(100,c.fullP/c.expP*100).toFixed(1):0}%;background:${c.complete&&c.degP===0&&c.downP===0?cssVar('--greenb'):cssVar('--orange')}"></i></div><span class="mf">${rateFoot}</span></div>`,
-      `<div class="foldMet"><span class="ml">${c.staleH>0?'异常 · 采集缺失':'本轮异常 · 掉线'}</span><span class="mv">${anomVal}</span><div class="mbar"><i style="width:${(anomCount>0||c.staleH>0)?100:(s.hist_down_ports?28:0)}%;background:${anomBarCol}"></i></div><span class="mf">${anomFoot}</span></div>`
+      `<div class="foldMet"><span class="ml">协商速率基准</span><span class="mv">${fmt(d.expected_rate_gbps||400,0)}<small>Gbps</small></span><div class="mbar"><i style="width:${c.expP?Math.min(100,c.fullOnlineP/c.expP*100).toFixed(1):0}%;background:${c.allHealthy?cssVar('--greenb'):cssVar('--orange')}"></i></div><span class="mf">${rateFoot}</span></div>`,
+      `<div class="foldMet"><span class="ml">${anomLabel}</span><span class="mv">${anomVal}</span><div class="mbar"><i style="width:${anomWidth}%;background:${anomBarCol}"></i></div><span class="mf">${anomFoot}</span></div>`
     ].join('');
   }
   const guardSumTxt=ibGuardSummaryTxt(gs);
   let statTxt;
-  if(c.unkP>0||c.downP>0||c.degP>0){
-    const parts=[`有效 <b>${fmtInt(c.knownP)}/${fmtInt(c.expP)}</b> 口（<b>${fmtInt(c.fullP)}</b> 满速）`];
+  if(c.allHealthy&&c.guardOkH>0){
+    statTxt=`在线 <b>${fmtInt(c.onlineP)}/${fmtInt(c.expP)}</b> 满速（实采 ${fmtInt(c.actP)} + Guard 本机 ${fmtInt(c.guardOkP)}）· 仅 ${c.guardOkH} 台缺流量采集`;
+  }else if(c.allHealthy){
+    statTxt=`在线 <b>${fmtInt(c.actP)}/${fmtInt(c.expP)}</b> Active 满速 · 无新增异常`;
+  }else{
+    const parts=[`在线 <b>${fmtInt(c.onlineP)}/${fmtInt(c.expP)}</b> 口（实采 ${fmtInt(c.actP)}${c.guardOkP?` + Guard ${c.guardOkP}`:''}）`];
     if(c.downP)parts.push(`<b>掉线 ${c.downP} 口</b>`);
     if(c.degP)parts.push(`<b>降速 ${c.degP} 口</b>`);
-    if(c.unkP)parts.push(`<b>${c.staleH} 台（${c.unkP} 口）未知/过期</b>`);
+    if(c.unverP)parts.push(`<b>${c.unverH} 台（${c.unverP} 口）未知/断采</b>`);
     statTxt=parts.join(' · ');
-  }else{
-    statTxt=`在线 <b>${fmtInt(c.actP)}/${fmtInt(c.expP)}</b> Active 满速 · 无新增异常`;
   }
-  sum.innerHTML=`<span>${statTxt}${guardSumTxt?` · ${guardSumTxt}（不含流量/错误计数）`:''}</span><span>点击色块直达该机 8 端口</span>`;
+  sum.innerHTML=`<span>${statTxt}${guardSumTxt&&!(c.allHealthy&&c.guardOkH>0)?` · ${guardSumTxt}（不含流量/错误计数）`:''}</span><span>点击色块直达该机 8 端口</span>`;
 }
 function renderIB(){
   const d=IB_DATA;
@@ -4633,37 +4683,66 @@ function renderIB(){
   const ageCls=ibAgeClass(age);
   const sessTag=d.session_start_bjt?`本轮自 ${esc(d.session_start_bjt.slice(5,16))} · `:'';
   metaEl.innerHTML=`${sessTag}采集 ${esc((d.generated_bjt||'').slice(11)||'—')} · 本轮 ${fmtInt(d.samples||1)} 轮 <span class="ibStatPill ${ageCls}" style="margin-left:6px"><i></i>${esc(ibAgeText(age))}</span>`;
-  const portPct=c.expP>0?(c.actP/c.expP*100):0;
-  const portPillCls=(c.complete&&c.downP===0&&c.degP===0&&c.actP===c.expP)?'ok':(c.downP>0?'bad':'warn');
-  const anomCls=c.downP>0?'bad':(c.degP>0||(s.new_err_ports||0)>0||c.staleH>0||c.unkP>0?'warn':'ok');
+  const onlinePct=c.expP>0?(c.onlineP/c.expP*100):0;
+  const portPillCls=c.allHealthy?'ok':((c.downP>0||c.guardBadH>0)?'bad':'warn');
+  const portPillTxt=c.allHealthy?(onlinePct===100?'100%':fmt(onlinePct,1)+'%'):`覆盖 ${c.onlineP}/${c.expP}`;
+  const portFoot=c.guardOkP>0
+    ?`实采 ${fmtInt(c.actP)} + Guard 本机 ${fmtInt(c.guardOkP)} · 掉线 ${fmtInt(c.downP)} · 降速 ${fmtInt(c.degP)}`+(c.unverP>0?` · 未知 ${fmtInt(c.unverP)}`:'')
+    :`满速 ${fmtInt(c.fullP)} · 掉线 ${fmtInt(c.downP)} · 降速 ${fmtInt(c.degP)} · 未知/过期 ${fmtInt(c.unverP)}`;
+  const realAnomTotal=(s.active_anomalies||0)+c.guardBadH;
+  const anomCls=(c.downP>0||c.guardBadH>0)?'bad':(c.degP>0||(s.new_err_ports||0)>0||c.unverH>0||c.unverP>0?'warn':'ok');
+  const anomPillHtml=c.unverH>0
+    ?`<span class="ibStatPill warn"><i></i>缺 ${c.unverH} 台</span>`
+    :(c.allHealthy&&c.guardOkH>0?`<span class="ibStatPill ok"><i></i>无链路异常</span>`:'');
+  const anomFoot=(realAnomTotal>0||c.unverH>0)
+    ?`掉线 ${c.downP} · 降速 ${c.degP} · 新增错丢 ${s.new_err_ports||0}`+(c.unverH>0?` · 未知 ${c.unverH} 台`:'')
+    :(c.guardOkH>0
+      ?`本轮始于 ${(d.started_bjt||'').slice(11)||'—'} · 掉线 0 · 错丢 0（${c.guardOkH} 台仅缺流量采集）`
+      :`本轮始于 ${(d.started_bjt||'').slice(11)||'—'} · 本轮掉线 ${s.hist_down_ports} 口 / 丢弃·错 ${s.hist_err_ports} 口`);
   const rxR=ibRangeTxt(s.rx_min_gbs,s.rx_max_gbs), txR=ibRangeTxt(s.tx_min_gbs,s.tx_max_gbs);
+  const flowPillCls=(c.covP===c.expP&&c.expP>0)?'ok':(c.allHealthy?'info':'warn');
+  const flowPillTxt=(c.covP===c.expP&&c.expP>0)?`${c.covP}/${c.expP} 口`:(c.allHealthy?`流量 ${c.covP}/${c.expP} 口`:`${c.covP}/${c.expP} 口`);
   const guardSumTxt=ibGuardSummaryTxt(gs);
+  const hostVal=c.guardOkH>0&&c.unverH===0?`${fmtInt(s.hosts_ok+c.guardOkH)}`:`${fmtInt(s.hosts_ok)}`;
+  const hostPillCls=c.unverH>0?'warn':'ok';
+  const hostPillTxt=c.guardOkH>0&&c.unverH===0?`${s.hosts_ok+c.guardOkH}/${s.hosts_expected} 正常`:`${s.hosts_ok}/${s.hosts_expected}`;
+  const hostFoot=c.unverH>0
+    ?`${c.unverH} 台采集失败（${c.unverP} 口未知）${guardSumTxt?` · ${guardSumTxt}`:''}`
+    :(c.guardOkH>0
+      ?`指标实采 ${s.hosts_ok} 台 · Guard 本机 ${c.guardOkH} 台（无流量计数）`
+      :`已排除 ${fmtInt(s.ports_excluded||0)} 个非训练口${guardSumTxt?` · ${guardSumTxt}`:''}`);
   kpiEl.innerHTML=[
-    `<div class="ibKpi"><div class="kl"><span>有效在线端口</span><span class="ibStatPill ${portPillCls}"><i></i>${c.complete?fmt(portPct,1)+'%':`覆盖 ${c.knownP}/${c.expP}`}</span></div><div class="kv">${fmtInt(c.actP)}<small>/ ${fmtInt(c.expP)}</small></div><div class="kf">满速 ${fmtInt(c.fullP)} · 掉线 ${fmtInt(c.downP)} · 降速 ${fmtInt(c.degP)} · 未知/过期 ${fmtInt(c.unkP)}</div></div>`,
-    `<div class="ibKpi"><div class="kl"><span>当前异常与缺失</span>${c.staleH>0?`<span class="ibStatPill warn"><i></i>缺 ${c.staleH} 台</span>`:''}</div><div class="kv">${fmtInt(s.active_anomalies||0)}<small>实时异常</small></div><div class="kf ${anomCls==='ok'?'':anomCls}">${(s.active_anomalies>0||c.staleH>0)?`掉线 ${c.downP} · 降速 ${c.degP} · 新增错丢 ${s.new_err_ports||0} · 采集失败 ${c.staleH} 台`:`本轮始于 ${(d.started_bjt||'').slice(11)||'—'} · 本轮掉线 ${s.hist_down_ports} 口 / 丢弃·错 ${s.hist_err_ports} 口`}</div></div>`,
-    `<div class="ibKpi"><div class="kl"><span>集群 IB 有效吞吐</span><span class="ibStatPill ${c.covP===c.expP&&c.expP>0?'ok':'warn'}"><i></i>${c.covP}/${c.expP} 口</span></div><div class="kv">${s.rx_total_gbs!=null?fmt(s.rx_total_gbs,1):'—'}<small>GB/s RX</small></div><div class="kf">TX ${s.tx_total_gbs!=null?fmt(s.tx_total_gbs,1)+' GB/s':'基线建立中'}${rxR?` · 单口 RX ${rxR} / TX ${txR}`:''}</div></div>`,
-    `<div class="ibKpi"><div class="kl"><span>主机覆盖</span><span class="ibStatPill ${c.staleH>0?'warn':'ok'}"><i></i>${s.hosts_ok}/${s.hosts_expected}</span></div><div class="kv">${fmtInt(s.hosts_ok)}<small>/ ${fmtInt(s.hosts_expected)} 台</small></div><div class="kf">${c.staleH>0?`${c.staleH} 台采集失败（${c.unkP} 口未知）${guardSumTxt?` · ${guardSumTxt}`:''}`:`已排除 ${fmtInt(s.ports_excluded||0)} 个非训练口${guardSumTxt?` · ${guardSumTxt}`:''}`}</div></div>`
+    `<div class="ibKpi"><div class="kl"><span>在线训练端口</span><span class="ibStatPill ${portPillCls}"><i></i>${portPillTxt}</span></div><div class="kv">${fmtInt(c.onlineP)}<small>/ ${fmtInt(c.expP)}</small></div><div class="kf">${portFoot}</div></div>`,
+    `<div class="ibKpi"><div class="kl"><span>当前 IB 异常</span>${anomPillHtml}</div><div class="kv">${fmtInt(realAnomTotal)}<small>实时异常</small></div><div class="kf ${anomCls==='ok'?'':anomCls}">${anomFoot}</div></div>`,
+    `<div class="ibKpi"><div class="kl"><span>集群 IB 吞吐</span><span class="ibStatPill ${flowPillCls}"><i></i>${flowPillTxt}</span></div><div class="kv">${s.rx_total_gbs!=null?fmt(s.rx_total_gbs,1):'—'}<small>GB/s RX</small></div><div class="kf">TX ${s.tx_total_gbs!=null?fmt(s.tx_total_gbs,1)+' GB/s':'基线建立中'}${rxR?` · 单口 RX ${rxR} / TX ${txR}`:''}</div></div>`,
+    `<div class="ibKpi"><div class="kl"><span>主机覆盖</span><span class="ibStatPill ${hostPillCls}"><i></i>${hostPillTxt}</span></div><div class="kv">${hostVal}<small>/ ${fmtInt(s.hosts_expected)} 台</small></div><div class="kf">${hostFoot}</div></div>`
   ].join('');
   if(age>=180){
     barEl.innerHTML=`<div class="ibBanner ${age>=600?'bad':'warn'}"><b>IB 采样数据已${age>=600?'过期':'延迟'}（距上次采集 ${ibFmtDur(age)}）</b><span class="sub">最后成功：${esc(d.generated_bjt||'—')}</span></div>`;
-  }else if(c.downP>0||c.degP>0||(s.active_anomalies||0)>0||c.staleH>0||c.unkP>0){
-    const lead=[];
-    if(s.active_anomalies>0)lead.push(`实时异常 ${fmtInt(s.active_anomalies)} 口`);
-    if(c.staleH>0||c.unkP>0)lead.push(`采集缺失 ${c.staleH} 台 / ${c.unkP} 口未知`);
-    const subParts=[`有效 ${c.knownP}/${c.expP} 口（满速 ${c.fullP} 口）`];
-    if(guardSumTxt)subParts.push(`单列本机检查：${guardSumTxt}（不含流量与错误计数）`);
-    barEl.innerHTML=`<div class="ibBanner ${c.downP>0?'bad':'warn'}"><b>${lead.join(' · ')}</b><span class="sub">${subParts.join(' · ')}</span></div>`;
+  }else if(c.allHealthy){
+    if(c.guardOkH>0){
+      barEl.innerHTML=`<div class="ibBanner ok"><b>✓ 全部 ${fmtInt(c.expP)} 个训练 IB 端口正常（实采 ${fmtInt(c.actP)} 口 + Guard 本机 ${fmtInt(c.guardOkP)} 口满速）· 无掉线、降速或错丢</b><span class="sub">${c.guardOkH} 台仅宿主机流量采集断连（无 RX/TX 与错丢计数），不影响训练链路</span></div>`;
+    }else{
+      barEl.innerHTML=`<div class="ibBanner ok"><b>✓ 全部 ${fmtInt(c.expP)} 个训练 IB 端口 Active 且满速（${fmt(d.expected_rate_gbps||400,0)} Gbps）· 无新增异常</b><span class="sub">作业 ${esc(d.job_alias||'—')} · 本轮始于 ${esc(d.started_bjt||'—')}${guardSumTxt?` · ${guardSumTxt}`:''}</span></div>`;
+    }
   }else{
-    barEl.innerHTML=`<div class="ibBanner ok"><b>✓ 全部 ${fmtInt(c.expP)} 个训练 IB 端口 Active 且满速（${fmt(d.expected_rate_gbps||400,0)} Gbps）· 无新增异常</b><span class="sub">作业 ${esc(d.job_alias||'—')} · 本轮始于 ${esc(d.started_bjt||'—')}${guardSumTxt?` · ${guardSumTxt}`:''}</span></div>`;
+    const lead=[];
+    if(realAnomTotal>0)lead.push(`实时异常 ${fmtInt(realAnomTotal)} 项`);
+    if(c.unverH>0||c.unverP>0)lead.push(`采集缺失 ${c.unverH} 台 / ${c.unverP} 口未知`);
+    const subParts=[`在线 ${c.onlineP}/${c.expP} 口（实采 ${c.actP}${c.guardOkP?` + Guard ${c.guardOkP}`:''}）`];
+    if(guardSumTxt)subParts.push(`单列本机检查：${guardSumTxt}（不含流量与错误计数）`);
+    barEl.innerHTML=`<div class="ibBanner ${(c.downP>0||c.guardBadH>0)?'bad':'warn'}"><b>${lead.join(' · ')}</b><span class="sub">${subParts.join(' · ')}</span></div>`;
   }
   const evs=d.events||[];
   if(!evs.length){evCard.hidden=true;}
   else{
     evCard.hidden=false;
     window.__ibEvOpen=window.__ibEvOpen||new Set();
-    const isReal=ev=>ev.status==='active'||ev.status==='event'||ev.status==='recovered';
+    const isGuardTip=ev=>ev.kind==='scrape_fail'&&ev.status==='active'&&c.guardOkHosts.has(ev.host_id);
+    const isReal=ev=>(ev.status==='active'||ev.status==='event'||ev.status==='recovered')&&!isGuardTip(ev);
     const realEvs=evs.filter(isReal);
-    const infoEvs=evs.filter(ev=>!isReal(ev));
+    const guardTips=evs.filter(isGuardTip);
+    const infoEvs=evs.filter(ev=>ev.status!=='active'&&ev.status!=='event'&&ev.status!=='recovered');
     const evTier=ev=>{
       if(ev.status==='active'&&ev.kind!=='scrape_fail'&&!ev.host_stale)return 0;
       if(ev.status==='active'&&ev.kind==='scrape_fail')return 1;
@@ -4689,6 +4768,7 @@ function renderIB(){
     if(cntFrozen)pills.push(`<span class="ibBadge stale">采集中断待核验 ${cntFrozen}</span>`);
     if(cntEvt)pills.push(`<span class="ibBadge warn">新增错丢/掉线 ${cntEvt}</span>`);
     if(cntRec)pills.push(`<span class="ibBadge ok">已恢复 ${cntRec}</span>`);
+    if(guardTips.length)pills.push(`<span class="ibBadge info">采集提示 ${guardTips.length}</span>`);
     if(infoEvs.length)pills.push(`<span class="ibBadge stale">重映射/变更 ${infoEvs.length}</span>`);
     $('#ibEvMeta').innerHTML=pills.join('');
 
@@ -4716,8 +4796,10 @@ function renderIB(){
       alertsEl.innerHTML=`<div class="ibEvWrap"><table class="ibEvTbl"><thead><tr><th>状态</th><th>节点 / rank</th><th>主机别名</th><th>端口</th><th>事件详情</th><th>开始时间</th><th>恢复时间</th><th>持续时长</th></tr></thead><tbody>`+
         realEvs.map(ev=>`<tr class="${rowCls(ev)}"><td>${stTag(ev)}</td><td><b>node ${ev.node}</b> <span style="color:var(--sub)">${esc(ev.ranks||'')}</span></td><td class="mono">${esc(ev.host_id||'')}</td><td class="mono"><b>${esc(ev.port||'')}</b></td><td>${fmtDetail(ev)}</td><td>${esc((ev.start_bjt||'').slice(5)||'—')}</td><td>${esc(ev.end_bjt?ev.end_bjt.slice(5):'—')}</td><td class="${evTier(ev)===0?'evDurHot':''}">${ev.duration_s?ibFmtDur(ev.duration_s):(ev.status==='active'?(ev.host_stale?'已冻结':'进行中'):'—')}</td></tr>`).join('')+
         `</tbody></table></div>`;
-    }else if(c.staleH>0){
-      alertsEl.innerHTML=`<div class="ibStaleNote"><b>⚠ 当前有 ${c.staleH} 台主机 IB 指标采集失败（${c.unkP} 口未知）</b> · 详细异常待刷新，请查看下方节点明细</div>`;
+    }else if(c.unverH>0){
+      alertsEl.innerHTML=`<div class="ibStaleNote"><b>⚠ 当前有 ${c.unverH} 台主机 IB 指标采集失败（${c.unverP} 口未知）</b> · 详细异常待刷新，请查看下方节点明细</div>`;
+    }else if(guardTips.length){
+      alertsEl.innerHTML=`<div class="ibEvEmptyOk"><b>✓ 本轮无 IB 链路掉线、降速或错丢</b> · 仅 ${guardTips.length} 台宿主机流量采集断连（Guard 本机 8 口正常），已折叠于下方</div>`;
     }else{
       alertsEl.innerHTML=`<div class="ibEvEmptyOk"><b>✓ 当前无掉线、降速、采集失败或新增错包/丢弃</b> · 下方变更记录已折叠</div>`;
     }
@@ -4733,11 +4815,27 @@ function renderIB(){
         groupMap.get(gKey).items.push({ev,fromN:m?+m[2]:null,toN:m?+m[4]:null});
       }else otherInfo.push(ev);
     });
-    const groups=[...groupMap.values()];
+    const groups=[];
+    if(guardTips.length){
+      groups.push({key:'guard_scrape_tips',label:'宿主机流量采集断连（Guard 本机已确认 8 口正常）',at:guardTips[0].start_bjt||'',items:guardTips.map(ev=>({ev,fromN:null,toN:null})),isGuardTip:true});
+    }
+    groups.push(...groupMap.values());
     if(otherInfo.length)groups.push({key:'other_info',label:'其他变更（换卡/重建基线）',at:otherInfo[0].start_bjt||'',items:otherInfo.map(ev=>({ev,fromN:null,toN:null})),isOther:true});
     const gEl=$('#ibEvGroups');
     gEl.innerHTML=groups.map(g=>{
       const open=window.__ibEvOpen.has(g.key);
+      if(g.isGuardTip){
+        const bodyRows=g.items.slice().sort((a,b)=>(a.ev.node??999)-(b.ev.node??999)).map(({ev})=>{
+          return `<tr><td><span class="ibBadge info">采集提示</span></td><td><b>node ${ev.node}</b> <span style="color:var(--sub)">${esc(ev.ranks||'')}</span></td><td class="mono">${esc(ev.host_id||'')}</td><td class="mono">${esc(ev.port||'')}</td><td>${esc(ev.detail||'')} · Guard 本机 8 口正常</td><td>${esc((ev.start_bjt||'').slice(5)||'—')}</td><td>${ev.duration_s?ibFmtDur(ev.duration_s):'进行中'}</td></tr>`;
+        }).join('');
+        return `<div class="ibEvGroup">`+
+          `<button type="button" class="ibEvGroupBtn" data-gkey="${esc(g.key)}" aria-expanded="${open}">`+
+          `<span class="gL"><span class="ibBadge info">采集提示</span><b>${esc(g.label)}</b><span class="meta">${g.items.length} 台 · 仅缺 RX/TX 与错丢计数</span></span>`+
+          `<span class="gAct">${open?'收起 ▴':`展开 ${g.items.length} 条 ▾`}</span>`+
+          `</button>`+
+          `<div class="ibEvGroupBody"${open?'':' hidden'}><table class="ibEvTbl"><thead><tr><th>类型</th><th>节点 / rank</th><th>主机别名</th><th>端口</th><th>详情</th><th>开始时间</th><th>持续时长</th></tr></thead><tbody>${bodyRows}</tbody></table></div>`+
+          `</div>`;
+      }
       const changedN=g.isOther?0:g.items.filter(x=>x.fromN!==null&&x.fromN!==x.toN).length;
       const sameN=g.isOther?0:(g.items.length-changedN);
       const subMeta=g.isOther?`${g.items.length} 条`:`${changedN} 台编号变化${sameN?` · ${sameN} 台未变`:''} · ${esc((g.at||'').slice(5)||'—')}`;
@@ -4766,14 +4864,15 @@ function renderIB(){
   const allNodes=(d.nodes||[]).slice();
   renderIbCover(d,allNodes);
   const filt=allNodes.filter(n=>{
-    if(ibFilter==='anom')return n.down>0||n.degraded>0||n.stale||n.missing||n.new_anomalies>0;
+    if(ibFilter==='anom')return n.down>0||n.degraded>0||n.new_anomalies>0||((n.stale||n.missing)&&!ibNodeGuardOk(n));
+    if(ibFilter==='guard')return ibNodeGuardOk(n);
     if(ibFilter==='hist')return n.hist_down>0||n.hist_err>0;
     return true;
   });
   filt.sort((a,b)=>{
     if(ibSort==='anom'){
-      const sa=(a.down*100+(a.stale?50:0)+a.new_anomalies*20+a.degraded*10+a.hist_down);
-      const sb=(b.down*100+(b.stale?50:0)+b.new_anomalies*20+b.degraded*10+b.hist_down);
+      const sa=(a.down*100+(a.stale?(ibNodeGuardOk(a)?5:50):0)+a.new_anomalies*20+a.degraded*10+a.hist_down);
+      const sb=(b.down*100+(b.stale?(ibNodeGuardOk(b)?5:50):0)+b.new_anomalies*20+b.degraded*10+b.hist_down);
       if(sb!==sa)return sb-sa;
     }else if(ibSort==='flow'){
       return (b.rx_sum??-1)-(a.rx_sum??-1);
@@ -4782,9 +4881,9 @@ function renderIB(){
   });
   $('#ibNodesMeta').textContent=ibFoldOpen
     ?`显示 ${filt.length} / ${allNodes.length} 台 · 点击任意卡片展开 8 端口对比与曲线`
-    :`${allNodes.length} 台主机 · 有效 ${c.actP}/${c.expP} Active`+(c.unkP?` · ${c.unkP} 口未知`:'')+` · 点击展开明细`;
+    :`${allNodes.length} 台主机 · 在线 ${c.onlineP}/${c.expP}`+(c.guardOkP?`（实采 ${c.actP} + Guard ${c.guardOkP}）`:' Active')+(c.unverP?` · ${c.unverP} 口未知`:'')+` · 点击展开明细`;
   if(!filt.length){
-    listEl.innerHTML=`<div class="empty" style="padding:20px">${ibFilter==='anom'?'当前无异常或缺失节点':'无匹配节点'}</div>`;
+    listEl.innerHTML=`<div class="empty" style="padding:20px">${ibFilter==='anom'?'当前无异常或未知节点':(ibFilter==='guard'?'当前无仅缺流量节点':'无匹配节点')}</div>`;
     return;
   }
   if(!ibFoldOpen)return;
@@ -4795,12 +4894,14 @@ function renderIB(){
   const drawerAfter=openIdx>=0?Math.min(filt.length-1,Math.floor(openIdx/cols)*cols+cols-1):-1;
 
   const buildDrawer=(n)=>{
+    const gOk=ibNodeGuardOk(n);
+    const expRate=d.expected_rate_gbps||400;
     const pMax=Math.max(0.1,...(n.ports||[]).flatMap(p=>[p.rx_gbs||0,p.tx_gbs||0]));
     const rows=(n.ports||[]).map((p,pi)=>{
       const col=ibPortColor(pi);
       const isSt=!!(p.stale||p.missing);
       const lv=p.last_valid||null;
-      const stCls=isSt?'muted':(p.state_id!==4?'bad':(p.degraded?'warn':'ok'));
+      const stCls=isSt?(gOk?'info':'muted'):(p.state_id!==4?'bad':(p.degraded?'warn':'ok'));
       const rxW=p.rx_gbs!=null?Math.max(2,p.rx_gbs/pMax*100):0;
       const txW=p.tx_gbs!=null?Math.max(2,p.tx_gbs/pMax*100):0;
       const cntCell=(f)=>{
@@ -4816,10 +4917,14 @@ function renderIB(){
         return `<span class="ibCntHist" title="本轮会话内已发生的累计">${fmtInt(tot)}</span>`;
       };
       const stCell=isSt
-        ?`<span class="ibStatPill muted"><i></i>未知</span>`+(lv?.state?`<span class="ibLv">本轮末次 ${esc(lv.state)}/${esc(lv.phys_state||'—')}</span>`:'')
+        ?(gOk
+          ?`<span class="ibStatPill info"><i></i>Guard Active</span> <span style="color:var(--sub);font-size:10.5px">LinkUp（本机）</span>`
+          :`<span class="ibStatPill muted"><i></i>未知</span>`+(lv?.state?`<span class="ibLv">本轮末次 ${esc(lv.state)}/${esc(lv.phys_state||'—')}</span>`:''))
         :`<span class="ibStatPill ${stCls}"><i></i>${esc(p.state)}</span> <span style="color:var(--sub);font-size:10.5px">${esc(p.phys_state||'')}</span>`;
       const rateCell=isSt
-        ?`<span style="color:var(--sub2)">未知</span>`+(lv?.rate_gbps!=null?`<span class="ibLv">本轮末次 ${fmt(lv.rate_gbps,0)} Gbps</span>`:'')
+        ?(gOk
+          ?`<b>${fmt(expRate,0)}</b> Gbps<span class="ibLv">Guard 本机确认</span>`
+          :`<span style="color:var(--sub2)">未知</span>`+(lv?.rate_gbps!=null?`<span class="ibLv">本轮末次 ${fmt(lv.rate_gbps,0)} Gbps</span>`:''))
         :(p.rate_gbps!=null?`<b${p.degraded?' style="color:var(--orange)"':''}>${fmt(p.rate_gbps,0)}</b> Gbps`:'—');
       const rxCell=isSt
         ?`<span style="color:var(--sub2)">未知</span>`
@@ -4828,7 +4933,7 @@ function renderIB(){
         ?`<span style="color:var(--sub2)">未知</span>`
         :`<div class="ibPortFlow"><span class="ibFBar"><i style="width:${txW.toFixed(1)}%;background:var(--indigo)"></i></span><b>${p.tx_gbs!=null?p.tx_gbs.toFixed(3):'—'}</b></div>`;
       return `<tr>`+
-        `<td><span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-weight:600"><i style="width:7px;height:7px;border-radius:2px;background:${col};${isSt?'opacity:.4':''}"></i>${esc(p.key)}</span></td>`+
+        `<td><span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-weight:600"><i style="width:7px;height:7px;border-radius:2px;background:${col};${isSt&&!gOk?'opacity:.4':''}"></i>${esc(p.key)}</span></td>`+
         `<td>${stCell}</td>`+
         `<td class="num">${rateCell}</td>`+
         `<td class="num">${rxCell}</td>`+
@@ -4842,14 +4947,16 @@ function renderIB(){
     }).join('');
     const leg=(n.ports||[]).map((p,pi)=>`<span><i style="background:${ibPortColor(pi)}"></i>${esc(p.dev)}</span>`).join('');
     const remapLine=(n.remaps||[]).length?` · ${esc(n.remaps.at(-1).text)}`:'';
-    const staleBanner=n.stale
-      ?`<div class="ibStaleNote"><b>⚠ 当前宿主机 IB 指标采集失败（${esc(n.err||'采集异常')}）</b> · 失败起始 ${esc(n.scrape_fail_since_bjt||'—')}（持续 ${ibFmtDur(n.scrape_fail_duration_s||0)}）· 以下 ${n.expected} 口当前状态、速率、流量与本轮计数增量均为<b>未知</b>${n.last_ok_bjt?`；灰色仅保留本轮末次有效快照（<b>${esc(n.last_ok_bjt)}</b>）`:'；本轮尚无有效采样'}。</div>`
-      :'';
     const g=n.guard_local_check;
-    const guardBar=(g&&g.fresh)
+    const staleBanner=n.stale
+      ?(gOk
+        ?`<div class="ibInfoNote"><b>ℹ 宿主机指标采集口拒连（${esc(n.err||'URLError')}）</b> · 自 ${esc(n.scrape_fail_since_bjt||'—')} 起持续 ${ibFmtDur(n.scrape_fail_duration_s||0)}；同会话 Guard 本机检查已连续 <b>${fmtInt(g.good)}</b> 次确认 ${n.expected} 口 <b>Active / LinkUp / ${fmt(expRate,0)} Gbps</b>（心跳 ${esc((g.checked_bjt||'').slice(11))}）。RX/TX 流量与错丢计数暂缺，不补造。</div>`
+        :`<div class="ibStaleNote"><b>⚠ 当前宿主机 IB 指标采集失败（${esc(n.err||'采集异常')}）</b> · 失败起始 ${esc(n.scrape_fail_since_bjt||'—')}（持续 ${ibFmtDur(n.scrape_fail_duration_s||0)}）· 以下 ${n.expected} 口当前状态、速率、流量与本轮计数增量均为<b>未知</b>${n.last_ok_bjt?`；灰色仅保留本轮末次有效快照（<b>${esc(n.last_ok_bjt)}</b>）`:'；本轮尚无有效采样'}。</div>`)
+      :'';
+    const guardBar=(!gOk&&g&&g.fresh)
       ?`<div class="ibGuardBox"><span class="gl"><span class="ibStatPill ${g.bad?.length||g.fault||g.fatal?'bad':'ok'}"><i></i>Guard 本机检查</span><b>${g.bad?.length||g.fault||g.fatal?`异常 ${esc((g.bad||[]).join('、')||'fault')}`:`连续 ${fmtInt(g.good)} 次通过`}</b><span>· 心跳 ${esc((g.checked_bjt||'').slice(11))}</span></span><span>独立同会话本机检查，不补造实时流量或错误计数</span></div>`
       :'';
-    const statusTxt=n.stale?`采集失败 · 当前未知（${n.expected} 口）`:`在线 ${n.active}/${n.expected}`;
+    const statusTxt=gOk?`Guard 本机在线 ${n.expected}/${n.expected} · 仅缺流量采集`:(n.stale?`采集失败 · 当前未知（${n.expected} 口）`:`在线 ${n.active}/${n.expected}`);
     return `<div class="ibDrawer" id="ibDrawerBox">
       <div class="ibDrawerHead">
         <div><b>node ${n.node}</b><span class="meta">${esc(n.host_id)} · rank ${esc(n.ranks||'—')} · ${statusTxt}${remapLine}</span></div>
@@ -4878,18 +4985,22 @@ function renderIB(){
   let out='';
   filt.forEach((n,i)=>{
     const open=openNode&&openNode.host_id===n.host_id;
+    const gOk=ibNodeGuardOk(n);
     const pips=(n.ports||[]).map(p=>{
       const isSt=!!(p.stale||p.missing);
-      const cls=isSt?'stale':(p.state_id!==4?'down':(p.degraded?'deg':'ok'));
+      const cls=gOk?'guardOk':(isSt?'stale':(p.state_id!==4?'down':(p.degraded?'deg':'ok')));
       const cSrc=isSt?(p.last_valid?.counters||{}):(p.counters||{});
       const hasHist=(cSrc.link_downed||0)>0||(cSrc.discards_tx||0)>0||(cSrc.errors_rx||0)>0||(cSrc.symbol_err||0)>0;
-      const ttl=isSt
-        ?`${p.key} · 未知（${p.last_valid?`本轮末次 ${p.last_valid.state} ${p.last_valid.rate_gbps??'—'} Gbps @ ${p.last_valid.bjt}`:'本轮暂无有效采样'}）`
-        :`${p.key} · ${p.state} · ${p.rate_gbps??'—'} Gbps · RX ${p.rx_gbs!=null?p.rx_gbs.toFixed(2):'—'} / TX ${p.tx_gbs!=null?p.tx_gbs.toFixed(2):'—'} GB/s${hasHist?` · 本轮 掉${cSrc.link_downed||0}/丢${cSrc.discards_tx||0}`:''}`;
+      const ttl=gOk
+        ?`${p.key} · Guard 本机 Active/LinkUp/${d.expected_rate_gbps||400} Gbps · RX/TX 与错丢计数暂缺`
+        :(isSt
+          ?`${p.key} · 未知（${p.last_valid?`本轮末次 ${p.last_valid.state} ${p.last_valid.rate_gbps??'—'} Gbps @ ${p.last_valid.bjt}`:'本轮暂无有效采样'}）`
+          :`${p.key} · ${p.state} · ${p.rate_gbps??'—'} Gbps · RX ${p.rx_gbs!=null?p.rx_gbs.toFixed(2):'—'} / TX ${p.tx_gbs!=null?p.tx_gbs.toFixed(2):'—'} GB/s${hasHist?` · 本轮 掉${cSrc.link_downed||0}/丢${cSrc.discards_tx||0}`:''}`);
       return `<i class="ibPip ${cls}${hasHist?' hist':''}" title="${esc(ttl)}"></i>`;
     }).join('');
     let badgeHtml='';
-    if(n.stale)badgeHtml=`<span class="ibBadge stale">采集失败</span>`;
+    if(gOk)badgeHtml=`<span class="ibBadge info">Guard通·缺流</span>`;
+    else if(n.stale)badgeHtml=`<span class="ibBadge stale">采集失败</span>`;
     else if(n.down>0&&n.degraded>0)badgeHtml=`<span class="ibBadge bad">掉${n.down}·降${n.degraded}</span>`;
     else if(n.down>0)badgeHtml=`<span class="ibBadge bad">掉线 ${n.down}</span>`;
     else if(n.degraded>0)badgeHtml=`<span class="ibBadge warn">降速 ${n.degraded}</span>`;
@@ -4897,14 +5008,18 @@ function renderIB(){
     else if(n.hist_down>0||n.hist_err>0)badgeHtml=`<span class="ibBadge hist">轮 ${n.hist_down}/${n.hist_err}</span>`;
     else badgeHtml=`<span class="ibBadge ok">正常</span>`;
     const g=n.guard_local_check;
-    const gMini=(n.stale&&g&&g.fresh)?`<span class="ibGuardMini${g.bad?.length||g.fault||g.fatal?' bad':''}" title="同会话 Guard 本机检查（不含流量/错误计数）">G:${g.bad?.length||g.fault||g.fatal?'异':'通'}</span>`:'';
-    const clsExtra=(n.stale?' isStale':'')+(n.down>0?' hasDown':(n.degraded>0||n.new_anomalies>0?' hasDeg':''));
-    const tileTip=n.stale
-      ?`node ${n.node} · ${n.host_id} · 采集失败（${n.last_ok_bjt?`本轮末次 ${n.last_ok_bjt}`:'本轮暂无有效采样'}）· 当前状态/速率/流量未知`
-      :`node ${n.node} · ${n.host_id} · rank ${n.ranks||'—'} · 在线 ${n.active}/${n.expected} · ${n.rate_mode??'—'} Gbps · RX ${n.rx_sum!=null?n.rx_sum.toFixed(2):'—'} / TX ${n.tx_sum!=null?n.tx_sum.toFixed(2):'—'} GB/s`;
-    const botHtml=n.stale
-      ?`<div class="ibTBot"><span class="ibTFlow" style="color:var(--sub2)">当前未知${gMini}</span><span class="ibTRate" style="color:var(--sub2)">${n.last_ok_bjt?`末次 ${esc(n.last_ok_bjt.slice(11,16))}`:'本轮无采'}</span></div>`
-      :`<div class="ibTBot"><span class="ibTFlow"><span class="rx">↓${n.rx_sum!=null?fmt(n.rx_sum,1):'—'}</span><span class="tx">↑${n.tx_sum!=null?fmt(n.tx_sum,1):'—'}<em>GB/s</em></span></span><span class="ibTRate">${n.rate_mode!=null?`${fmt(n.rate_mode,0)}G`:'—'}</span></div>`;
+    const gMini=(!gOk&&n.stale&&g&&g.fresh)?`<span class="ibGuardMini${g.bad?.length||g.fault||g.fatal?' bad':''}" title="同会话 Guard 本机检查（不含流量/错误计数）">G:${g.bad?.length||g.fault||g.fatal?'异':'通'}</span>`:'';
+    const clsExtra=(gOk?' isGuardOnly':(n.stale?' isStale':''))+(n.down>0?' hasDown':(n.degraded>0||n.new_anomalies>0?' hasDeg':''));
+    const tileTip=gOk
+      ?`node ${n.node} · ${n.host_id} · rank ${n.ranks||'—'} · Guard 本机已确认 8 口 Active/LinkUp/${d.expected_rate_gbps||400} Gbps · RX/TX 流量与错丢计数暂缺`
+      :(n.stale
+        ?`node ${n.node} · ${n.host_id} · 采集失败（${n.last_ok_bjt?`本轮末次 ${n.last_ok_bjt}`:'本轮暂无有效采样'}）· 当前状态/速率/流量未知`
+        :`node ${n.node} · ${n.host_id} · rank ${n.ranks||'—'} · 在线 ${n.active}/${n.expected} · ${n.rate_mode??'—'} Gbps · RX ${n.rx_sum!=null?n.rx_sum.toFixed(2):'—'} / TX ${n.tx_sum!=null?n.tx_sum.toFixed(2):'—'} GB/s`);
+    const botHtml=gOk
+      ?`<div class="ibTBot"><span class="ibTFlow" style="color:var(--sub)">流量未知</span><span class="ibTRate" style="color:var(--blue)">${fmt(d.expected_rate_gbps||400,0)}G(Guard)</span></div>`
+      :(n.stale
+        ?`<div class="ibTBot"><span class="ibTFlow" style="color:var(--sub2)">当前未知${gMini}</span><span class="ibTRate" style="color:var(--sub2)">${n.last_ok_bjt?`末次 ${esc(n.last_ok_bjt.slice(11,16))}`:'本轮无采'}</span></div>`
+        :`<div class="ibTBot"><span class="ibTFlow"><span class="rx">↓${n.rx_sum!=null?fmt(n.rx_sum,1):'—'}</span><span class="tx">↑${n.tx_sum!=null?fmt(n.tx_sum,1):'—'}<em>GB/s</em></span></span><span class="ibTRate">${n.rate_mode!=null?`${fmt(n.rate_mode,0)}G`:'—'}</span></div>`);
     out+=`<button type="button" class="ibTile${open?' open':''}${clsExtra}" data-hid="${esc(n.host_id)}" aria-expanded="${open}" title="${esc(tileTip)}">`+
       `<div class="ibTTop"><b>node ${n.node}<small>r${esc((n.ranks||'').replace('–','-'))}</small></b>${badgeHtml}</div>`+
       `<div class="ibStrip">${pips}</div>`+
@@ -5163,7 +5278,7 @@ applyTheme(document.documentElement.dataset.theme);
 
 /* 右上角模型卡通形象：按 agent 型号自动匹配 VLM 家族，腾讯混元使用官方标志 */
 const MODEL_FAMILIES=[
-  {test:/(antigravity|反重力|agy)/i,key:'antigravity',name:'反重力',family:'Antigravity · Gemini',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+  {test:/(antigravity|反重力|agy)/i,key:'antigravity',name:'Gemini',family:'Antigravity · Gemini',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
     <defs>
       <clipPath id="${id}c"><path d="M51.2 50.8c2.6 1.9 6.2.6 2.8-2.8C44.5 38.6 42.6 12 32 12S19.5 38.6 10 48c-3.4 3.4.2 4.7 2.8 2.8 9-6.6 8.3-17.6 19.2-17.6s10.2 11 19.2 17.6z"/></clipPath>
       <linearGradient id="${id}b" x1="16" y1="54" x2="48" y2="20" gradientUnits="userSpaceOnUse">
