@@ -909,6 +909,27 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
 @media (max-width:440px){
   .foldStrip{grid-template-columns:repeat(8,minmax(0,1fr))}
 }
+
+.foldDash{display:grid;grid-template-columns:120px minmax(0,1fr);gap:14px 18px;align-items:center;margin-top:10px}
+.foldGauge{width:116px;height:116px;display:flex;align-items:center;justify-content:center;flex:none;position:relative;margin:0 auto}
+.foldGauge svg{display:block;width:116px;height:116px}
+.foldMain{display:flex;flex-direction:column;gap:9px;min-width:0}
+.foldMetrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.foldMet{display:flex;flex-direction:column;gap:2px;padding:7px 10px;border-radius:10px;background:var(--card2);border:1px solid var(--line2);min-width:0;font-variant-numeric:tabular-nums}
+.foldMet .ml{font-size:10.5px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.foldMet .mv{font-size:14.5px;font-weight:700;color:var(--ink);line-height:1.2;white-space:nowrap}
+.foldMet .mv small{font-size:10.5px;font-weight:500;color:var(--sub);margin-left:2px}
+.foldMet .mbar{height:4px;border-radius:999px;background:var(--line);overflow:hidden;margin-top:2px}
+.foldMet .mbar i{display:block;height:100%;border-radius:999px}
+.foldMet .mf{font-size:10px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.foldStrip.slim .foldCell{height:11px;border-radius:3px}
+.foldStrip.slim .foldCell.hist::after{width:4px;height:4px;top:-1.5px;right:-1px}
+@media (max-width:860px){
+  .foldDash{grid-template-columns:1fr;gap:12px}
+  .foldGauge{width:108px;height:108px}
+  .foldGauge svg{width:108px;height:108px}
+  .foldMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 </style>
 </head>
 <body data-stats="pending">
@@ -1167,13 +1188,17 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
     <div class="card" id="nodeDist"><h3>节点分布</h3></div>
     <div class="card" id="nodeStatus">
       <h3>节点逐台状态 <em id="nodeSnapMeta">—</em></h3>
-      <div class="foldCover" id="nodeCover">
-        <div class="foldTop">
-          <div class="foldPills" id="nodeCoverPills"></div>
-          <button type="button" class="foldToggle" id="nodeFoldBtn" aria-expanded="false" aria-controls="nodeStatusBody">展开全部 32 节点 ▾</button>
+      <div class="foldDash" id="nodeCover">
+        <div class="foldGauge" id="nodeCoverGauge"></div>
+        <div class="foldMain">
+          <div class="foldTop">
+            <div class="foldPills" id="nodeCoverPills"></div>
+            <button type="button" class="foldToggle" id="nodeFoldBtn" aria-expanded="false" aria-controls="nodeStatusBody">展开全部 32 节点 ▾</button>
+          </div>
+          <div class="foldMetrics" id="nodeCoverMetrics"></div>
+          <div class="foldStrip slim" id="nodeCoverStrip" role="group" aria-label="32 节点状态速览条"></div>
+          <div class="foldSummary" id="nodeCoverSum"></div>
         </div>
-        <div class="foldStrip" id="nodeCoverStrip" role="group" aria-label="32 节点状态速览条"></div>
-        <div class="foldSummary" id="nodeCoverSum"></div>
       </div>
       <div class="foldBody" id="nodeStatusBody" hidden>
       <div class="nodeTools" id="nodeTools" hidden>
@@ -1214,13 +1239,17 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
     </div>
     <div class="card" id="ibNodesCard" style="margin-top:12px">
       <h3>节点 IB 端口状态 <em id="ibNodesMeta">点击色块或按钮展开 32 节点详情</em></h3>
-      <div class="foldCover" id="ibCover">
-        <div class="foldTop">
-          <div class="foldPills" id="ibCoverPills"></div>
-          <button type="button" class="foldToggle" id="ibFoldBtn" aria-expanded="false" aria-controls="ibNodesBody">展开全部 32 节点 ▾</button>
+      <div class="foldDash" id="ibCover">
+        <div class="foldGauge" id="ibCoverGauge"></div>
+        <div class="foldMain">
+          <div class="foldTop">
+            <div class="foldPills" id="ibCoverPills"></div>
+            <button type="button" class="foldToggle" id="ibFoldBtn" aria-expanded="false" aria-controls="ibNodesBody">展开全部 32 节点 ▾</button>
+          </div>
+          <div class="foldMetrics" id="ibCoverMetrics"></div>
+          <div class="foldStrip slim" id="ibCoverStrip" role="group" aria-label="32 节点 IB 状态速览条"></div>
+          <div class="foldSummary" id="ibCoverSum"></div>
         </div>
-        <div class="foldStrip" id="ibCoverStrip" role="group" aria-label="32 节点 IB 状态速览条"></div>
-        <div class="foldSummary" id="ibCoverSum"></div>
       </div>
       <div class="foldBody" id="ibNodesBody" hidden>
       <div class="ibTools">
@@ -2744,10 +2773,31 @@ function setNodeOpen(open){
   if(btn){btn.setAttribute('aria-expanded',String(nodeFoldOpen));btn.textContent=nodeFoldOpen?'收起明细 ▴':'展开全部 '+($('#nodeGrid')?.children.length||32)+' 节点 ▾';}
 }
 $('#nodeFoldBtn')?.addEventListener('click',()=>setNodeOpen(!nodeFoldOpen));
+function masterRingSvg(segs,total,mainVal,subTxt,aria){
+  const R=45,C=2*Math.PI*R,SW=10.5;
+  const trk=cssVar('--line2'),ink=cssVar('--ink'),sub=cssVar('--sub');
+  const activeSegs=segs.filter(s=>s.v>0);
+  const gap=activeSegs.length>1?3.2:0;
+  let off=0, arcs='';
+  if(total>0){
+    activeSegs.forEach(sg=>{
+      const raw=C*(sg.v/total);
+      const len=Math.max(activeSegs.length>1?2:1, raw-gap);
+      arcs+=`<circle cx="58" cy="58" r="${R}" fill="none" stroke="${sg.color}" stroke-width="${SW}" stroke-dasharray="${len.toFixed(2)} ${(C-len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" stroke-linecap="butt" transform="rotate(-90 58 58)"><title>${esc(sg.label)}: ${sg.v}</title></circle>`;
+      off+=raw;
+    });
+  }
+  return `<svg viewBox="0 0 116 116" role="img" aria-label="${esc(aria)}">`+
+    `<circle cx="58" cy="58" r="${R}" fill="none" stroke="${trk}" stroke-width="${SW}"/>`+
+    arcs+
+    `<text x="58" y="55" text-anchor="middle" font-size="${String(mainVal).length>=3?18.5:22}" font-weight="700" fill="${ink}" style="font-variant-numeric:tabular-nums;letter-spacing:-.5px">${esc(mainVal)}<tspan font-size="11.5" font-weight="500" fill="${sub}">/${total}</tspan></text>`+
+    `<text x="58" y="73" text-anchor="middle" font-size="10.5" font-weight="600" fill="${sub}" style="font-variant-numeric:tabular-nums">${esc(subTxt)}</text>`+
+    `</svg>`;
+}
 function renderNodeCover(rows){
-  const pills=$('#nodeCoverPills'), strip=$('#nodeCoverStrip'), sum=$('#nodeCoverSum'), btn=$('#nodeFoldBtn');
+  const gaugeEl=$('#nodeCoverGauge'), metEl=$('#nodeCoverMetrics'), pills=$('#nodeCoverPills'), strip=$('#nodeCoverStrip'), sum=$('#nodeCoverSum'), btn=$('#nodeFoldBtn');
   if(!pills||!strip||!sum)return;
-  if(!rows.length){pills.innerHTML='';strip.innerHTML='';sum.textContent='等待节点实采数据';if(btn)btn.hidden=true;return}
+  if(!rows.length){if(gaugeEl)gaugeEl.innerHTML='';if(metEl)metEl.innerHTML='';pills.innerHTML='';strip.innerHTML='';sum.textContent='等待节点实采数据';if(btn)btn.hidden=true;return}
   if(btn){btn.hidden=false;btn.textContent=nodeFoldOpen?'收起明细 ▴':`展开全部 ${rows.length} 节点 ▾`;}
   const counts=new Map();
   rows.forEach(r=>counts.set(r.state.key,(counts.get(r.state.key)||0)+1));
@@ -2786,7 +2836,32 @@ function renderNodeCover(rows){
   const attnTxt=attention.length
     ?`重点关注：<b>${attention.slice(0,3).map(r=>`节点 ${r.node}（${esc(r.state.label)}）`).join('、')}</b>${attention.length>3?` 等 ${attention.length} 台`:''}`
     :`全部 ${rows.length} 台节点均在同组正常范围内`;
-  sum.innerHTML=`<span>${attnTxt}</span><span>${rangeTxt} · 点击色块直达该节点</span>`;
+  const okCnt=counts.get('ok')||0;
+  const okPct=rows.length?(okCnt/rows.length*100):0;
+  if(gaugeEl){
+    gaugeEl.innerHTML=masterRingSvg([
+      {label:'范围内',v:okCnt,color:cssVar('--greenb')},
+      {label:'偏高/高低并存',v:(counts.get('high')||0)+(counts.get('mixed')||0),color:cssVar('--orange')},
+      {label:'偏低',v:counts.get('low')||0,color:cssVar('--blue')},
+      {label:'反复偏离',v:counts.get('repeat')||0,color:cssVar('--purple')},
+      {label:'OOM 增量',v:counts.get('oom')||0,color:cssVar('--redb')},
+      {label:'缺测/历史',v:(counts.get('missing')||0)+(counts.get('stale')||0),color:cssVar('--sub2')},
+    ],rows.length,String(okCnt),`正常 ${fmt(okPct,0)}%`,`节点健康总仪表：${okCnt}/${rows.length} 在正常范围内`);
+  }
+  if(metEl){
+    const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+    const vrams=rows.map(r=>r.values.vram).filter(Number.isFinite);
+    const pwrs=rows.map(r=>r.values.watts).filter(Number.isFinite);
+    const oomSum=rows.reduce((x,r)=>x+(Number.isFinite(r.prn.oom_delta)?r.prn.oom_delta:0),0);
+    const gAvg=avg(gpus), tAvg=avg(temps), vAvg=avg(vrams), pTot=pwrs.length?pwrs.reduce((x,y)=>x+y,0)/1000:null;
+    metEl.innerHTML=[
+      `<div class="foldMet"><span class="ml">GPU 利用率均值</span><span class="mv">${gAvg!=null?fmt(gAvg,1):'—'}<small>%</small></span><div class="mbar"><i style="width:${gAvg!=null?Math.min(100,gAvg).toFixed(1):0}%;background:${gAvg!=null&&gAvg<85?cssVar('--orange'):cssVar('--greenb')}"></i></div><span class="mf">${gpus.length?`区间 ${fmt(Math.min(...gpus),1)}–${fmt(Math.max(...gpus),0)}%`:'—'}</span></div>`,
+      `<div class="foldMet"><span class="ml">节点最高温</span><span class="mv">${tAvg!=null?fmt(tAvg,1):'—'}<small>°C</small></span><div class="mbar"><i style="width:${tAvg!=null?Math.min(100,Math.max(...temps)):0}%;background:${temps.length&&Math.max(...temps)>=78?cssVar('--orange'):cssVar('--teal')}"></i></div><span class="mf">${temps.length?`区间 ${fmt(Math.min(...temps),0)}–${fmt(Math.max(...temps),0)}°C`:'—'}</span></div>`,
+      `<div class="foldMet"><span class="ml">单卡显存 (DCGM)</span><span class="mv">${vAvg!=null?fmt(vAvg,1):'—'}<small>/ 80G</small></span><div class="mbar"><i style="width:${vAvg!=null?Math.min(100,vAvg/80*100).toFixed(1):0}%;background:${cssVar('--indigo')}"></i></div><span class="mf">${vrams.length?`峰值 ${fmt(Math.max(...vrams),2)} GiB`:'—'}</span></div>`,
+      `<div class="foldMet"><span class="ml">集群总功耗 · OOM</span><span class="mv">${pTot!=null?fmt(pTot,1):'—'}<small>kW</small></span><div class="mbar"><i style="width:${pTot!=null?Math.min(100,pTot/Math.max(140,pTot)*100).toFixed(1):0}%;background:${oomSum>0?cssVar('--redb'):cssVar('--blue')}"></i></div><span class="mf">OOM 增量 ${oomSum}${oomSum>0?' · 需关注':''}</span></div>`
+    ].join('');
+  }
+  sum.innerHTML=`<span>${attnTxt}</span><span>点击色块直达该节点</span>`;
 }
 function renderNodeCards(pl,nd){
   const nodeGauge=(pct,val,side)=>{
@@ -4163,9 +4238,9 @@ function setIbOpen(open){
 }
 $('#ibFoldBtn')?.addEventListener('click',()=>setIbOpen(!ibFoldOpen));
 function renderIbCover(d,allNodes){
-  const pills=$('#ibCoverPills'), strip=$('#ibCoverStrip'), sum=$('#ibCoverSum'), btn=$('#ibFoldBtn');
+  const gaugeEl=$('#ibCoverGauge'), metEl=$('#ibCoverMetrics'), pills=$('#ibCoverPills'), strip=$('#ibCoverStrip'), sum=$('#ibCoverSum'), btn=$('#ibFoldBtn');
   if(!pills||!strip||!sum)return;
-  if(!allNodes.length){pills.innerHTML='';strip.innerHTML='';sum.textContent='等待 IB 采样数据';if(btn)btn.hidden=true;return}
+  if(!allNodes.length){if(gaugeEl)gaugeEl.innerHTML='';if(metEl)metEl.innerHTML='';pills.innerHTML='';strip.innerHTML='';sum.textContent='等待 IB 采样数据';if(btn)btn.hidden=true;return}
   const s=d.summary||{};
   if(btn){btn.hidden=false;btn.textContent=ibFoldOpen?'收起明细 ▴':`展开全部 ${allNodes.length} 节点 ▾`;}
   const anomN=allNodes.filter(n=>n.down>0||n.degraded>0||n.stale||n.missing||n.new_anomalies>0).length;
@@ -4197,7 +4272,26 @@ function renderIbCover(d,allNodes){
   }));
   const flowTxt=s.rx_total_gbs!=null?`RX ${fmt(s.rx_total_gbs,1)} / TX ${fmt(s.tx_total_gbs,1)} GB/s`:'基线建立中';
   const statTxt=anomN>0?`<b>${anomN} 台存在异常或缺失</b>`:`在线 <b>${fmtInt(s.ports_active)}/${fmtInt(s.ports_expected)}</b> Active · 无新增异常`;
-  sum.innerHTML=`<span>${statTxt}${s.hist_down_ports?` · 历史掉线 ${s.hist_down_ports} 口（${histN} 台）`:''}</span><span>${flowTxt} · 点击色块直达该机 8 端口</span>`;
+  const actP=s.ports_active||0, expP=s.ports_expected||0, actPct=expP?(actP/expP*100):0;
+  if(gaugeEl){
+    gaugeEl.innerHTML=masterRingSvg([
+      {label:'Active 端口',v:Math.max(0,actP-(s.ports_degraded||0)),color:cssVar('--greenb')},
+      {label:'降速端口',v:s.ports_degraded||0,color:cssVar('--orange')},
+      {label:'Down 端口',v:s.ports_down||0,color:cssVar('--redb')},
+      {label:'过期/缺失',v:(s.ports_stale||0)+(s.ports_missing||0),color:cssVar('--sub2')},
+    ],expP||256,String(actP),`${fmt(actPct,actPct===100?0:1)}% Active`,`IB 端口总仪表：${actP}/${expP} Active`);
+  }
+  if(metEl){
+    const bwCapGbs=expP*((d.expected_rate_gbps||400)/8); // theoretical max GB/s across all ports
+    const rx=s.rx_total_gbs, tx=s.tx_total_gbs;
+    metEl.innerHTML=[
+      `<div class="foldMet"><span class="ml">集群总接收 RX</span><span class="mv">${rx!=null?fmt(rx,1):'—'}<small>GB/s</small></span><div class="mbar"><i style="width:${rx!=null&&bwCapGbs>0?Math.min(100,rx/bwCapGbs*100).toFixed(1):0}%;background:${cssVar('--teal')}"></i></div><span class="mf">${rx!=null&&bwCapGbs>0?`占线速 ${fmt(rx/bwCapGbs*100,1)}%`:'基线建立中'}</span></div>`,
+      `<div class="foldMet"><span class="ml">集群总发送 TX</span><span class="mv">${tx!=null?fmt(tx,1):'—'}<small>GB/s</small></span><div class="mbar"><i style="width:${tx!=null&&bwCapGbs>0?Math.min(100,tx/bwCapGbs*100).toFixed(1):0}%;background:${cssVar('--indigo')}"></i></div><span class="mf">${tx!=null&&bwCapGbs>0?`占线速 ${fmt(tx/bwCapGbs*100,1)}%`:'基线建立中'}</span></div>`,
+      `<div class="foldMet"><span class="ml">协商速率基准</span><span class="mv">${fmt(d.expected_rate_gbps||400,0)}<small>Gbps</small></span><div class="mbar"><i style="width:${expP?Math.min(100,(actP-(s.ports_degraded||0))/expP*100).toFixed(1):0}%;background:${cssVar('--greenb')}"></i></div><span class="mf">${s.ports_degraded?`降速 ${s.ports_degraded} 口`:`全部 ${expP} 口满速`}</span></div>`,
+      `<div class="foldMet"><span class="ml">新增异常 · 历史</span><span class="mv">${fmtInt(s.active_anomalies||0)}<small>新增</small></span><div class="mbar"><i style="width:${s.active_anomalies?100:(s.hist_down_ports?28:0)}%;background:${s.active_anomalies?cssVar('--redb'):cssVar('--brown')}"></i></div><span class="mf">历史掉线 ${s.hist_down_ports||0} 口（${histN} 台）</span></div>`
+    ].join('');
+  }
+  sum.innerHTML=`<span>${statTxt}${s.hist_down_ports?` · 历史掉线 ${s.hist_down_ports} 口（${histN} 台）`:''}</span><span>点击色块直达该机 8 端口</span>`;
 }
 function renderIB(){
   const d=IB_DATA;
