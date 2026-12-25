@@ -688,6 +688,72 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
 #sigmaScope[hidden]{display:none}
 #sigmaScope{width:fit-content}
 #chSigmaHeat .sigmaPending,#chSigmaLines .sigmaPending{padding:16px;border-radius:10px;background:var(--card2);color:var(--sub);font-size:13px}
+/* Sigma window detail table */
+.sgTblHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px 14px;flex-wrap:wrap}
+.sgTblMeta{font-size:11.5px;color:var(--sub);font-variant-numeric:tabular-nums}
+.sgSumStrip{display:flex;flex-wrap:wrap;gap:8px;margin-top:11px}
+.sgChip{display:inline-flex;align-items:baseline;gap:6px;padding:6px 11px;border-radius:10px;background:var(--card2);border:1px solid var(--line2);font-size:11.5px;color:var(--sub);font-variant-numeric:tabular-nums}
+.sgChip b{font-size:13.5px;font-weight:700;color:var(--ink)}
+.sgChip b.down{color:var(--blue)}
+.sgChip b.up{color:var(--red)}
+.sgChip b.ok{color:var(--green)}
+.sgScrollHint{display:none;margin-top:8px;font-size:11px;color:var(--sub2)}
+@media (max-width:760px){.sgScrollHint{display:block}table.sgTbl td.bkt,table.sgTbl th.bkt{box-shadow:1px 0 0 var(--line2)}}
+.sgWrap{margin-top:12px;border:1px solid var(--line2);border-radius:12px;overflow:auto;-webkit-overflow-scrolling:touch}
+table.sgTbl{width:100%;font-size:12px;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
+table.sgTbl th,table.sgTbl td{padding:9px 11px;border-bottom:1px solid var(--line2);vertical-align:middle}
+table.sgTbl thead th{position:sticky;top:0;z-index:2;background:var(--card2);color:var(--sub);font-size:11px;font-weight:600;letter-spacing:.01em;white-space:nowrap;border-bottom:1px solid var(--line)}
+table.sgTbl th.num,table.sgTbl td.num{text-align:right}
+table.sgTbl th.ctr,table.sgTbl td.ctr{text-align:center}
+table.sgTbl tbody tr{transition:background .12s ease}
+table.sgTbl tbody tr:nth-child(even) td{background:rgba(128,128,140,.028)}
+:root[data-theme=dark] table.sgTbl tbody tr:nth-child(even) td{background:rgba(255,255,255,.022)}
+table.sgTbl tbody tr:hover td{background:rgba(0,113,227,.055)}
+:root[data-theme=dark] table.sgTbl tbody tr:hover td{background:rgba(64,156,255,.10)}
+table.sgTbl tbody tr:last-child td{border-bottom:0}
+table.sgTbl tfoot td{background:var(--card2);border-top:1px solid var(--line);border-bottom:0;font-weight:600;color:var(--ink);padding:10px 11px}
+table.sgTbl td.bkt,table.sgTbl th.bkt{position:sticky;left:0;z-index:1;background:inherit}
+table.sgTbl tbody tr:nth-child(odd) td.bkt{background:var(--card)}
+table.sgTbl tbody tr:nth-child(even) td.bkt{background:color-mix(in srgb,var(--card) 97%,var(--ink) 3%)}
+table.sgTbl tbody tr:hover td.bkt{background:color-mix(in srgb,var(--card) 94.5%,var(--blue) 5.5%)}
+table.sgTbl thead th.bkt{z-index:3;background:var(--card2)}
+table.sgTbl tfoot td.bkt{background:var(--card2)}
+.bktTag{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;font-weight:600;color:var(--ink);padding:2px 7px;border-radius:6px;background:var(--card2);border:1px solid var(--line)}
+.sgTbl tbody tr.best td .bktTag{border-color:rgba(0,113,227,.35);background:rgba(0,113,227,.07)}
+:root[data-theme=dark] .sgTbl tbody tr.best td .bktTag{border-color:rgba(64,156,255,.4);background:rgba(64,156,255,.12)}
+.sgShare{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:96px}
+.sgBar{width:46px;height:6px;border-radius:999px;background:var(--line2);overflow:hidden;flex:none}
+.sgBar i{display:block;height:100%;min-width:3px;border-radius:999px;background:linear-gradient(90deg,var(--teal),#38b2d4)}
+.sgMu{font-size:12.5px;font-weight:700;color:var(--ink)}
+.sgBase{color:var(--sub);font-weight:500}
+.sgStd{color:var(--sub)}
+.sgRel{display:inline-flex;align-items:center;justify-content:flex-end;gap:7px;min-width:108px}
+.sgDivBar{position:relative;width:44px;height:6px;border-radius:999px;background:var(--line2);flex:none;overflow:hidden}
+.sgDivBar::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--line);z-index:1}
+.sgDivBar i{position:absolute;top:0;bottom:0;min-width:2.5px;border-radius:999px}
+.sgDivBar i.down{background:var(--blue)}
+.sgDivBar i.up{background:var(--red)}
+.sgPill{display:inline-block;min-width:58px;text-align:right;font-size:11.5px;font-weight:650;padding:1.5px 7px;border-radius:999px;line-height:1.45}
+.sgPill.down{color:var(--blue);background:rgba(0,113,227,.10)}
+.sgPill.down.hi{color:#fff;background:var(--blue)}
+.sgPill.up{color:var(--red);background:rgba(215,0,21,.10)}
+.sgPill.up.hi{color:#fff;background:var(--red)}
+.sgPill.flat{color:var(--sub);background:var(--card2)}
+:root[data-theme=dark] .sgPill.down{color:#6eb6ff;background:rgba(64,156,255,.16)}
+:root[data-theme=dark] .sgPill.down.hi{color:#0b0b0d;background:#6eb6ff}
+:root[data-theme=dark] .sgPill.up{color:#ff6961;background:rgba(255,69,58,.16)}
+:root[data-theme=dark] .sgPill.up.hi{color:#0b0b0d;background:#ff6961}
+.sgRng{display:grid;gap:3px;min-width:132px;justify-items:end}
+.sgRngSvg{display:block;width:132px;height:14px;overflow:visible}
+.sgRngTxt{font-size:10.5px;color:var(--sub);line-height:1.2;white-space:nowrap}
+@media (max-width:520px){
+  table.sgTbl th,table.sgTbl td{padding:8px 8px}
+  .sgBar,.sgDivBar{display:none}
+  .sgShare{min-width:auto}
+  .sgRel{min-width:auto}
+  .sgRng{min-width:112px}
+  .sgRngSvg{width:112px}
+}
 </style>
 </head>
 <body data-stats="pending">
@@ -834,9 +900,14 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
         <div class="legend"><span><i class="sq" style="background:var(--teal)"></i>样本占比</span><span class="tail">σ 越大（越接近纯噪声）样本越多</span></div>
       </div>
     </div>
-    <div class="card">
-      <h3>最新窗口明细 <em>按 σ 桶</em></h3>
-      <div class="tblwrap"><table id="sigmaTable"></table></div>
+    <div class="card" id="sigmaTblCard">
+      <div class="sgTblHead">
+        <h3>最新窗口明细 <em>按 σ 桶 · 误差带按 μ ± 1 std</em></h3>
+        <div class="sgTblMeta" id="sigmaTblMeta"></div>
+      </div>
+      <div class="sgSumStrip" id="sigmaSumStrip"></div>
+      <div class="sgScrollHint">左右滑动查看全部列</div>
+      <div class="tblwrap sgWrap"><table class="sgTbl" id="sigmaTable"></table></div>
     </div>
   </section>
 
@@ -1972,13 +2043,80 @@ function render(){
     sigmaBars('chSigmaBars',last.buckets);
     $('#sigmaWinMeta').textContent=`step ${fmtInt(last.step)} 窗口 · 非有限 ${last.nonfinite}`;
     shareBars('chSigmaShare',last.buckets,last.samples);
-    $('#sigmaTable').innerHTML=`<thead><tr><th>σ 桶</th><th>样本数</th><th>占比</th><th>loss 均值 μ</th>${showDelta?`<th>${esc(source)} 基线 μ</th><th>相对变化</th>`:''}<th>标准差</th><th>μ−σ</th><th>μ+σ</th></tr></thead><tbody>`+
-      last.buckets.map((b,i)=>`<tr><td class="mono">${b.lo.toFixed(1)}–${b.hi.toFixed(1)}</td><td>${fmtInt(b.n)}</td><td>${(100*b.n/last.samples).toFixed(1)}%</td><td><b>${b.mu.toFixed(4)}</b></td>${showDelta?`<td>${baseline.buckets[i].mu.toFixed(4)}</td><td>${fmt(relOf(relative.length-1,i),2)}%</td>`:""}<td>${b.std.toFixed(4)}</td><td>${(b.mu-b.std).toFixed(4)}</td><td>${(b.mu+b.std).toFixed(4)}</td></tr>`).join('')+
-      `</tbody>`;
+    (()=>{
+      const bk=last.buckets, totN=last.samples||bk.reduce((a,b)=>a+b.n,0);
+      const maxPct=Math.max(1e-6,...bk.map(b=>100*b.n/totN));
+      const maxHi=Math.max(1e-6,...bk.map(b=>b.mu+b.std));
+      const rels=showDelta?bk.map((_,i)=>relOf(relative.length-1,i)):[];
+      const maxAbsRel=showDelta?Math.max(0.5,...rels.filter(Number.isFinite).map(v=>Math.abs(v))):1;
+      const bestRel=showDelta?Math.min(...rels.filter(Number.isFinite)):null;
+      const wMu=totN>0?bk.reduce((a,b)=>a+b.n*b.mu,0)/totN:null;
+      const wBase=(showDelta&&totN>0)?bk.reduce((a,b,i)=>a+b.n*baseline.buckets[i].mu,0)/totN:null;
+      const wRel=(wMu!=null&&wBase>0)?(wMu/wBase-1)*100:null;
+      const fmtRel=v=>{if(!Number.isFinite(v))return '—';return (v>0?'+':(v<0?'−':''))+Math.abs(v).toFixed(2)+'%'};
+      const clsRel=v=>{if(!Number.isFinite(v)||Math.abs(v)<0.05)return 'flat';return v<0?'down':'up'};
+      const metaEl=$('#sigmaTblMeta'), sumEl=$('#sigmaSumStrip');
+      if(metaEl)metaEl.textContent=`step ${fmtInt(last.step)} 窗口${last.window?`（${fmtInt(last.window)} 步）`:''} · ${showDelta?`对比 ${source} 基线`:'暂无相对基线'}`;
+      if(sumEl)sumEl.innerHTML=[
+        `<span class="sgChip">总样本 <b>${fmtInt(totN)}</b></span>`,
+        wMu!=null?`<span class="sgChip">加权均值 μ <b>${wMu.toFixed(4)}</b></span>`:'',
+        wRel!=null?`<span class="sgChip">加权相对变化 <b class="${clsRel(wRel)}">${fmtRel(wRel)}</b></span>`:'',
+        `<span class="sgChip">非有限 <b class="${last.nonfinite===0?'ok':'up'}">${fmtInt(last.nonfinite)}</b></span>`
+      ].join('');
+      const rngSvg=(b)=>{
+        const lo=Math.max(0,b.mu-b.std), hi=b.mu+b.std;
+        const px=v=>(4+Math.max(0,Math.min(1,v/maxHi))*124).toFixed(1);
+        const x1=px(lo), x2=px(hi), xm=px(b.mu);
+        const col=cssVar('--blue'), trk=cssVar('--line'), card=cssVar('--card');
+        return `<svg class="sgRngSvg" viewBox="0 0 132 14" aria-hidden="true">`+
+          `<line x1="4" x2="128" y1="7" y2="7" stroke="${trk}" stroke-width="1"/>`+
+          `<line x1="${x1}" x2="${x2}" y1="7" y2="7" stroke="${col}" stroke-width="2.6" stroke-opacity=".42" stroke-linecap="round"/>`+
+          `<line x1="${x1}" x2="${x1}" y1="3.5" y2="10.5" stroke="${col}" stroke-width="1.3" stroke-opacity=".75"/>`+
+          `<line x1="${x2}" x2="${x2}" y1="3.5" y2="10.5" stroke="${col}" stroke-width="1.3" stroke-opacity=".75"/>`+
+          `<circle cx="${xm}" cy="7" r="3.2" fill="${col}" stroke="${card}" stroke-width="1.2"/>`+
+          `</svg>`;
+      };
+      const rows=bk.map((b,i)=>{
+        const pct=100*b.n/totN, barW=Math.max(2,pct/maxPct*100);
+        const r=showDelta?rels[i]:null, rc=clsRel(r);
+        const isBest=showDelta&&Number.isFinite(r)&&r<0&&Math.abs(r-bestRel)<1e-6;
+        const isHi=rc!=='flat'&&Math.abs(r)>=Math.max(3,maxAbsRel*0.6);
+        const halfW=Number.isFinite(r)?Math.min(50,Math.abs(r)/maxAbsRel*50):0;
+        const divStyle=rc==='flat'?'display:none':(r<0?`right:50%;width:${halfW.toFixed(1)}%`:`left:50%;width:${halfW.toFixed(1)}%`);
+        const lo=b.mu-b.std, hi=b.mu+b.std;
+        return `<tr class="${isBest?'best':''}">`+
+          `<td class="bkt"><span class="bktTag">${b.lo.toFixed(1)}–${b.hi.toFixed(1)}</span></td>`+
+          `<td class="num">${fmtInt(b.n)}</td>`+
+          `<td class="num"><div class="sgShare"><span class="sgBar"><i style="width:${barW.toFixed(1)}%"></i></span><span>${pct.toFixed(1)}%</span></div></td>`+
+          `<td class="num"><span class="sgMu">${b.mu.toFixed(4)}</span></td>`+
+          (showDelta?`<td class="num"><span class="sgBase">${baseline.buckets[i].mu.toFixed(4)}</span></td><td class="num"><div class="sgRel"><span class="sgDivBar"><i class="${rc}" style="${divStyle}"></i></span><span class="sgPill ${rc}${isHi?' hi':''}">${fmtRel(r)}</span></div></td>`:'')+
+          `<td class="num"><span class="sgStd">${b.std.toFixed(4)}</span></td>`+
+          `<td class="num"><div class="sgRng" title="μ − 1 std = ${lo.toFixed(4)}，μ = ${b.mu.toFixed(4)}，μ + 1 std = ${hi.toFixed(4)}">${rngSvg(b)}<span class="sgRngTxt">${lo.toFixed(4)} – ${hi.toFixed(4)}</span></div></td>`+
+          `</tr>`;
+      }).join('');
+      const foot=`<tfoot><tr>`+
+        `<td class="bkt">加权汇总</td>`+
+        `<td class="num">${fmtInt(totN)}</td>`+
+        `<td class="num">100.0%</td>`+
+        `<td class="num"><span class="sgMu">${wMu!=null?wMu.toFixed(4):'—'}</span></td>`+
+        (showDelta?`<td class="num"><span class="sgBase">${wBase!=null?wBase.toFixed(4):'—'}</span></td><td class="num"><span class="sgPill ${clsRel(wRel)}">${fmtRel(wRel)}</span></td>`:'')+
+        `<td class="num sgStd">—</td>`+
+        `<td class="num sgStd">同轴 0–${maxHi.toFixed(2)}</td>`+
+        `</tr></tfoot>`;
+      $('#sigmaTable').innerHTML=`<thead><tr>`+
+        `<th class="bkt">σ 桶</th>`+
+        `<th class="num">样本数</th>`+
+        `<th class="num">占比</th>`+
+        `<th class="num">loss 均值 μ</th>`+
+        (showDelta?`<th class="num">${esc(source)} 基线 μ</th><th class="num">相对变化</th>`:'')+
+        `<th class="num">标准差 std</th>`+
+        `<th class="num">μ ± 1 std 分布</th>`+
+        `</tr></thead><tbody>${rows}</tbody>${foot}`;
+    })();
   }else{
     $('#sigmaMeta').textContent='暂无完整 Sigma 诊断数据';
     $('#chSigmaHeat').textContent='等待首个完整 σ 窗口';
-    for(const el of $$('#sigmaTable,#sigmaWinMeta,#sigmaLegend,#chSigmaBars,#chSigmaShare,#sigmaViewNote'))el.replaceChildren();
+    for(const el of $$('#sigmaTable,#sigmaTblMeta,#sigmaSumStrip,#sigmaWinMeta,#sigmaLegend,#chSigmaBars,#chSigmaShare,#sigmaViewNote'))el.replaceChildren();
     $$('#sigmaTabs button').forEach(b=>{b.onclick=null;b.setAttribute('aria-pressed','false')});
     $('#chSigmaLines').innerHTML='<div class="empty">日志中未解析到 Sigma 诊断块</div>';
   }
@@ -3620,7 +3758,7 @@ function redraw(){
 function resetSession(){
   $("#nodeDist").replaceChildren();
   hideNodeTools();
-  for(const el of $$('.chart,.pstats,#sigmaTable,#lossLegend,#nodeGrid,#heatMeta,#sigmaWinMeta,#lossNote,#lossSub,#sigMeanMeta,#chSigmaHeat,#sigmaLegend,#lossMeta,#sigmaMeta,#memTable,#clusterStats,#fixedGal,#validGal'))el.replaceChildren();
+  for(const el of $$('.chart,.pstats,#sigmaTable,#sigmaTblMeta,#sigmaSumStrip,#lossLegend,#nodeGrid,#heatMeta,#sigmaWinMeta,#lossNote,#lossSub,#sigMeanMeta,#chSigmaHeat,#sigmaLegend,#lossMeta,#sigmaMeta,#memTable,#clusterStats,#fixedGal,#validGal'))el.replaceChildren();
   for(const btn of $$('#lossTabs button,#sigmaTabs button'))btn.onclick=null;
   lossView='all';sigmaView='rel';sigmaScope='all';sigmaScopeAuto=true;$('#sigmaScope').hidden=true;
   $('#sampleNotes').hidden=true;$('#computeNotes').hidden=true;
