@@ -65,6 +65,59 @@ COUNTER_FIELDS = (
 )
 
 
+DIST_RUN_RE = re.compile(
+    r"(?m)^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),(\d{3}).*?distributed world_size=(\d+)"
+)
+
+
+def _resolve_session(jdir, jm, now):
+    """Dynamically determine current training session key and exact start timestamp (handles same-name restarts)."""
+    name = (jm or {}).get("name") or (jm or {}).get("alias") or "unknown"
+    start_ts = None
+    start_ms = ""
+    tlog = os.path.join(str(jdir), "train.log") if jdir else None
+    inode = ""
+    if tlog and os.path.isfile(tlog):
+        try:
+            st = os.stat(tlog)
+            inode = str(st.st_ino)
+            chunks = []
+            with open(tlog, "rb") as f:
+                chunks.append(f.read(500000))
+                if st.st_size > 500000:
+                    f.seek(max(500000, st.st_size - 500000))
+                    chunks.append(f.read())
+            text = b"\n".join(chunks).decode("utf-8", errors="replace")
+            matches = list(DIST_RUN_RE.finditer(text))
+            if matches:
+                m = matches[-1]
+                dt_str, ms_str = m.group(1), m.group(2)
+                dt = datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=BJT)
+                start_ts = dt.timestamp() + int(ms_str) / 1000.0
+                start_ms = f"{dt_str}.{ms_str}"
+        except (OSError, ValueError):
+            pass
+    if start_ts is None:
+        sb = (jm or {}).get("start_bjt")
+        if sb:
+            try:
+                dt = datetime.strptime(sb[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=BJT)
+                start_ts = dt.timestamp()
+                start_ms = sb[:19]
+            except ValueError:
+                pass
+    if start_ts is None:
+        start_ts = now
+        start_ms = fmt_bjt(now) or ""
+    skey = f"{name}:{inode}:{start_ms}"
+    return {
+        "session_key": skey,
+        "session_start_ts": round(start_ts, 3),
+        "session_start_bjt": fmt_bjt(start_ts),
+        "session_start_ms": start_ms,
+    }
+
+
 def fmt_bjt(ts):
     if ts is None:
         return None
@@ -325,9 +378,34 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
     if "events" not in state:
         state["events"] = []
 
+    sess = _resolve_session(jdir, jm, now)
+    skey = sess["session_key"]
+    sess_ts = sess["session_start_ts"]
+    prev_out = _load_json(out_path, None) if os.path.exists(out_path) else None
+    same_published_sess = isinstance(prev_out, dict) and prev_out.get("session_key") == skey
+
     last_ts = state.get("last_collect_at") or 0
-    if not force and last_ts and 0 <= now - last_ts < MIN_INTERVAL_S and os.path.exists(out_path):
-        return _load_json(out_path, None)
+    if not force and same_published_sess and last_ts and 0 <= now - last_ts < MIN_INTERVAL_S:
+        return prev_out
+
+    # Per-session view state (NEVER deletes raw background history in state["hosts"] / state["events"])
+    sview = state.get("session_view")
+    if not isinstance(sview, dict) or sview.get("session_key") != skey:
+        # Count distinct valid sample timestamps already collected inside this session
+        seen_ts = set()
+        for hs in state.get("hosts", {}).values():
+            for ps in (hs.get("ports") or {}).values():
+                for pt in (ps.get("history") or []):
+                    if pt and pt[0] >= sess_ts:
+                        seen_ts.add(int(pt[0] // 30))
+        sview = {
+            "session_key": skey,
+            "session_start_ts": sess_ts,
+            "session_samples": len(seen_ts),
+            "baselines": {},  # host -> port_key -> {field: val}
+        }
+        state["session_view"] = sview
+    sview_bases = sview.setdefault("baselines", {})
 
     pods = [p for p in (job.get("podList", {}) or {}).get("pods", [])
             if p.get("podStatus", {}).get("podPhase") == "Running"]
@@ -386,6 +464,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
     new_err_ports = 0
     samples_n = state.get("samples", 0) + 1
     state["samples"] = samples_n
+    sview["session_samples"] = int(sview.get("session_samples") or 0) + 1
     state["last_collect_at"] = now
 
     for idx, host, ts, raw_ports, excluded, err in results:
@@ -407,6 +486,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             hstate.setdefault("remaps", []).append({"at": ts, "at_bjt": fmt_bjt(ts), "text": remap})
             hstate["remaps"] = hstate["remaps"][-10:]
             _open_event(state, {
+                "session_key": skey,
                 "host_id": hid, "node": idx, "ranks": ranks, "port": "整机",
                 "kind": "remap", "severity": "info", "status": "info",
                 "start_ts": ts, "start_bjt": fmt_bjt(ts), "end_ts": ts, "end_bjt": fmt_bjt(ts),
@@ -422,10 +502,12 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             hosts_stale += 1
             safe_err = re.sub(r"[^A-Za-z0-9_.-]", "", str(err or "Error"))[:40] or "Error"
             hstate["last_err"] = safe_err
-            last_ok = hstate.get("last_ok_at")
-            last_ok_bjt = fmt_bjt(last_ok)
-            stale_age = round(now - last_ok, 1) if last_ok else None
-            fail_since = hstate.get("fail_since") or now
+            raw_last_ok = hstate.get("last_ok_at")
+            sess_last_ok = raw_last_ok if (raw_last_ok and raw_last_ok >= sess_ts) else None
+            last_ok_bjt = fmt_bjt(sess_last_ok)
+            stale_age = round(now - sess_last_ok, 1) if sess_last_ok else None
+            raw_fail_since = hstate.get("fail_since")
+            fail_since = raw_fail_since if (raw_fail_since and raw_fail_since >= sess_ts) else now
             hstate["fail_since"] = fail_since
             fail_dur = int(max(0, now - fail_since))
             stale_host_info[hid] = last_ok_bjt
@@ -437,9 +519,10 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             fail_ev = _find_event(state, fail_ev_id) if fail_ev_id else None
             fail_detail = (
                 f"采集失败（{safe_err}）· {port_cnt} 口未知"
-                + (f" · 末次有效 {last_ok_bjt[5:]}" if last_ok_bjt else " · 无有效采样")
+                + (f" · 本轮末次 {last_ok_bjt[5:]}" if last_ok_bjt else " · 本轮尚无有效采样")
             )
-            if fail_ev and fail_ev.get("status") == "active":
+            if fail_ev and fail_ev.get("status") == "active" and (fail_ev.get("session_key") == skey or (fail_ev.get("start_ts") or 0) >= sess_ts):
+                fail_ev["session_key"] = skey
                 fail_ev["node"] = idx
                 fail_ev["ranks"] = ranks
                 fail_ev["duration_s"] = fail_dur
@@ -447,6 +530,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 fail_ev["detail"] = fail_detail
             else:
                 ev = _open_event(state, {
+                    "session_key": skey,
                     "host_id": hid, "node": idx, "ranks": ranks, "port": "整机采集",
                     "kind": "scrape_fail", "severity": "warn", "status": "active",
                     "start_ts": fail_since, "start_bjt": fmt_bjt(fail_since),
@@ -456,25 +540,45 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 })
                 hstate["fail_event_id"] = ev["id"]
 
+            hb = sview_bases.get(host) or {}
             node_ports = []
+            sess_hist_down = 0
+            sess_hist_err = 0
+            has_sess_lv_anom = False
             for k in keys:
                 ps = pstate_map[k]
                 total_expected_ports += 1
                 total_stale_ports += 1
                 lv_ts = ps.get("ts")
-                last_valid = {
-                    "ts": round(lv_ts, 1) if lv_ts else None,
-                    "bjt": fmt_bjt(lv_ts),
-                    "state_id": ps.get("state_id"),
-                    "state": STATE_NAMES.get(ps.get("state_id"), "未知"),
-                    "phys_state_id": ps.get("phys_state_id"),
-                    "phys_state": PHYS_STATE_NAMES.get(ps.get("phys_state_id"), "未知"),
-                    "rate_gbps": ps.get("rate_gbps"),
-                    "counters": {f: ps.get(f, 0) for f, _, _ in COUNTER_FIELDS},
-                    "baselines": {f: ps.get("base_" + f, 0) for f, _, _ in COUNTER_FIELDS},
-                    "new_since_base": {f: max(0, ps.get(f, 0) - ps.get("base_" + f, 0)) for f, _, _ in COUNTER_FIELDS},
-                    "anomalies": list((ps.get("active") or {}).keys()),
-                }
+                # Only expose last_valid & history if collected INSIDE the current session!
+                if lv_ts and lv_ts >= sess_ts:
+                    pb = hb.get(k) or {}
+                    sc = {f: max(0, ps.get(f, 0) - pb.get(f, ps.get(f, 0))) for f, _, _ in COUNTER_FIELDS}
+                    if sc["link_downed"] > 0:
+                        sess_hist_down += 1
+                    if sc["errors_rx"] + sc["symbol_err"] + sc["discards_tx"] > 0:
+                        sess_hist_err += 1
+                    sess_anoms = [ak for ak, eid in (ps.get("active") or {}).items()
+                                  if (_find_event(state, eid) or {}).get("session_key") == skey
+                                  or ((_find_event(state, eid) or {}).get("start_ts") or 0) >= sess_ts]
+                    if sess_anoms:
+                        has_sess_lv_anom = True
+                    last_valid = {
+                        "ts": round(lv_ts, 1),
+                        "bjt": fmt_bjt(lv_ts),
+                        "state_id": ps.get("state_id"),
+                        "state": STATE_NAMES.get(ps.get("state_id"), "未知"),
+                        "phys_state_id": ps.get("phys_state_id"),
+                        "phys_state": PHYS_STATE_NAMES.get(ps.get("phys_state_id"), "未知"),
+                        "rate_gbps": ps.get("rate_gbps"),
+                        "counters": sc,
+                        "baselines": {f: 0 for f, _, _ in COUNTER_FIELDS},
+                        "new_since_base": sc,
+                        "anomalies": sess_anoms,
+                    }
+                else:
+                    last_valid = None
+                sess_hist = [pt for pt in (ps.get("history") or []) if pt and pt[0] >= sess_ts][-HISTORY_KEEP:]
                 node_ports.append({
                     "key": k, "dev": ps.get("device", k.split(":")[0]), "port": ps.get("port", "1"),
                     "state_id": None, "state": "Unknown",
@@ -485,11 +589,12 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                     "counters": None, "deltas": None, "baselines": None, "new_since_base": None,
                     "anomalies": [],
                     "last_valid": last_valid,
-                    "history": ps.get("history", [])[-HISTORY_KEEP:],
+                    "history": sess_hist,
                 })
             if not keys:
                 total_expected_ports += 8
                 total_missing_ports += 8
+            sess_remaps = [r for r in (hstate.get("remaps") or []) if (r.get("at") or 0) >= sess_ts][-3:]
             pub_nodes.append({
                 "node": idx, "ranks": ranks, "host_id": hid,
                 "stale": True, "missing": not bool(keys),
@@ -497,13 +602,13 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 "last_ok_bjt": last_ok_bjt,
                 "scrape_fail_since_bjt": fmt_bjt(fail_since),
                 "scrape_fail_duration_s": fail_dur,
-                "remaps": hstate.get("remaps", [])[-3:],
+                "remaps": sess_remaps,
                 "expected": port_cnt, "active": 0, "down": 0, "degraded": 0,
                 "stale_ports": port_cnt, "excluded_count": hstate.get("excluded_count", 0),
                 "rx_sum": None, "tx_sum": None, "rate_mode": None,
-                "hist_down": sum(1 for ps in pstate_map.values() if ps.get("link_downed", 0) > 0),
-                "hist_err": sum(1 for ps in pstate_map.values() if (ps.get("errors_rx", 0) + ps.get("symbol_err", 0) + ps.get("discards_tx", 0)) > 0),
-                "has_last_valid_anomaly": any(bool(ps.get("active")) for ps in pstate_map.values()),
+                "hist_down": sess_hist_down,
+                "hist_err": sess_hist_err,
+                "has_last_valid_anomaly": has_sess_lv_anom,
                 "new_anomalies": 0,
                 "guard_local_check": guard_by_pod.get(idx),
                 "ports": node_ports,
@@ -515,7 +620,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             old_fid = hstate.pop("fail_event_id", None)
             old_since = hstate.pop("fail_since", None)
             fev = _find_event(state, old_fid) if old_fid else None
-            if fev and fev.get("status") == "active":
+            if fev and fev.get("status") == "active" and (fev.get("session_key") == skey or (fev.get("start_ts") or 0) >= sess_ts):
                 fev["status"] = "recovered"
                 fev["end_ts"] = ts
                 fev["end_bjt"] = fmt_bjt(ts)
@@ -523,8 +628,9 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 fev["node"] = idx
                 fev["ranks"] = ranks
                 prev_err = hstate.get("last_err") or "采集失败"
-                prev_ok = fmt_bjt(hstate.get("last_ok_at"))
-                fev["detail"] = f"宿主机 IB 指标采集已恢复（此前中断原因 {prev_err}" + (f"，中断前末次有效 {prev_ok}" if prev_ok else "") + "）"
+                raw_prev_ok = hstate.get("last_ok_at")
+                prev_ok = fmt_bjt(raw_prev_ok) if (raw_prev_ok and raw_prev_ok >= sess_ts) else None
+                fev["detail"] = f"本轮采集已恢复（此前中断 {prev_err}" + (f"，中断前本轮末次 {prev_ok[5:]}" if prev_ok else "") + "）"
         hosts_ok += 1
         hstate["last_ok_at"] = ts
         hstate["last_err"] = None
@@ -566,6 +672,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 if ps.get("fp") and rec.get("fp") and ps.get("fp") != rec.get("fp"):
                     reset_reason = "card_swap"
                     _open_event(state, {
+                        "session_key": skey,
                         "host_id": hid, "node": idx, "ranks": ranks, "port": k,
                         "kind": "card_swap", "severity": "info", "status": "info",
                         "start_ts": ts, "start_bjt": fmt_bjt(ts), "end_ts": ts, "end_bjt": fmt_bjt(ts),
@@ -605,6 +712,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                             if d > 0:
                                 sev = "bad" if f in ("link_downed", "errors_rx", "symbol_err") else "warn"
                                 _open_event(state, {
+                                    "session_key": skey,
                                     "host_id": hid, "node": idx, "ranks": ranks, "port": k,
                                     "kind": f, "severity": sev, "status": "event",
                                     "start_ts": ts, "start_bjt": fmt_bjt(ts),
@@ -623,8 +731,13 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 ps["phys_state_id"] = rec.get("phys_state_id")
                 ps["rate_gbps"] = rec.get("rate_gbps")
 
-            # Track ongoing anomalies (Down / Degraded rate)
+            # Track ongoing anomalies (Down / Degraded rate) scoped to current session
             active = ps.setdefault("active", {})
+            for ak in list(active.keys()):
+                aev = _find_event(state, active[ak])
+                if aev and aev.get("session_key") != skey and (aev.get("start_ts") or 0) < sess_ts:
+                    # Prior-session active anomaly stays in background state untouched (never fake-recovered or shown in current session)
+                    ps.setdefault("prior_active", []).append(active.pop(ak))
             sid = rec.get("state_id")
             rate = rec.get("rate_gbps")
             is_down = (sid is not None and sid != 4)
@@ -633,6 +746,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             if is_down:
                 if "down" not in active:
                     ev = _open_event(state, {
+                        "session_key": skey,
                         "host_id": hid, "node": idx, "ranks": ranks, "port": k,
                         "kind": "down", "severity": "bad", "status": "active",
                         "start_ts": ts, "start_bjt": fmt_bjt(ts),
@@ -655,6 +769,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             if is_deg:
                 if "rate_drop" not in active:
                     ev = _open_event(state, {
+                        "session_key": skey,
                         "host_id": hid, "node": idx, "ranks": ranks, "port": k,
                         "kind": "rate_drop", "severity": "warn", "status": "active",
                         "start_ts": ts, "start_bjt": fmt_bjt(ts),
@@ -707,19 +822,32 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 n_tx += tx_gbs
                 n_rx_ok += 1
 
+            # Per-session public counter baseline (raw hardware cumulative stays intact in ps!)
+            hb = sview_bases.setdefault(host, {})
+            pb = hb.get(k)
+            if pb is None or reset_reason in ("card_swap", "counter_reset"):
+                pb = {f: ps.get(f, 0) for f, _, _ in COUNTER_FIELDS}
+                hb[k] = pb
+            else:
+                for f, _, _ in COUNTER_FIELDS:
+                    if ps.get(f, 0) < pb.get(f, 0):
+                        pb[f] = ps.get(f, 0)
+            sess_counts = {f: max(0, ps.get(f, 0) - pb.get(f, 0)) for f, _, _ in COUNTER_FIELDS}
+
             has_new_err = any(deltas[f] > 0 for f, _, _ in COUNTER_FIELDS)
             if has_new_err:
                 new_err_ports += 1
             if is_down or is_deg or has_new_err:
                 n_new_anom += 1
                 active_anomaly_count += 1
-            if ps.get("link_downed", 0) > 0:
+            if sess_counts["link_downed"] > 0:
                 n_hist_down += 1
                 hist_down_ports += 1
-            if (ps.get("errors_rx", 0) + ps.get("symbol_err", 0) + ps.get("discards_tx", 0)) > 0:
+            if (sess_counts["errors_rx"] + sess_counts["symbol_err"] + sess_counts["discards_tx"]) > 0:
                 n_hist_err += 1
                 hist_err_ports += 1
 
+            sess_hist = [pt for pt in hist if pt and pt[0] >= sess_ts][-HISTORY_KEEP:]
             node_ports.append({
                 "key": k, "dev": rec["device"], "port": rec["port"],
                 "state_id": sid, "state": STATE_NAMES.get(sid, f"State{sid}"),
@@ -729,19 +857,19 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 "degraded": is_deg, "stale": False, "missing": False,
                 "reset_reason": reset_reason,
                 "hca_type": rec.get("hca_type", ""), "firmware": rec.get("firmware", ""),
-                "counters": {f: ps.get(f, 0) for f, _, _ in COUNTER_FIELDS},
+                "counters": sess_counts,
                 "deltas": deltas,
-                "baselines": {f: ps.get("base_" + f, 0) for f, _, _ in COUNTER_FIELDS},
-                "new_since_base": {f: max(0, ps.get(f, 0) - ps.get("base_" + f, 0)) for f, _, _ in COUNTER_FIELDS},
+                "baselines": {f: 0 for f, _, _ in COUNTER_FIELDS},
+                "new_since_base": sess_counts,
                 "anomalies": list(active.keys()) + ([f + "_inc" for f, _, _ in COUNTER_FIELDS if deltas[f] > 0]),
-                "history": hist,
+                "history": sess_hist,
             })
 
         pub_nodes.append({
             "node": idx, "ranks": ranks, "host_id": hid,
             "stale": False, "missing": False, "stale_age_s": 0, "err": None,
             "last_ok_bjt": fmt_bjt(ts),
-            "remaps": hstate.get("remaps", [])[-3:],
+            "remaps": [r for r in (hstate.get("remaps") or []) if (r.get("at") or 0) >= sess_ts][-3:],
             "expected": len(keys), "active": n_active, "down": n_down, "degraded": n_deg,
             "stale_ports": 0, "excluded_count": len(excluded),
             "rx_sum": round(n_rx, 2) if n_rx_ok else None,
@@ -753,10 +881,14 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             "ports": node_ports,
         })
 
-    # Trim state events without evicting active/real alerts; tag frozen port events on stale hosts
+    # Trim background raw events safely WITHOUT deleting prior-session records; publish ONLY current-session events!
     state["events"] = _trim_events(state.get("events", []))
     pub_events = []
     for ev in state["events"]:
+        ev_skey = ev.get("session_key")
+        in_sess = (ev_skey == skey) if ev_skey else ((ev.get("start_ts") or 0) >= sess_ts)
+        if not in_sess:
+            continue
         pev = dict(ev)
         if pev.get("status") == "active" and pev.get("kind") != "scrape_fail" and pev.get("host_id") in stale_host_info:
             pev["host_stale"] = True
@@ -768,12 +900,16 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
     ports_unknown = total_stale_ports + total_missing_ports
     coverage_complete = (hosts_stale == 0 and ports_unknown == 0 and total_expected_ports > 0)
     out = {
-        "version": 2,
+        "version": 3,
+        "session_key": skey,
+        "session_start_ts": sess_ts,
+        "session_start_bjt": sess["session_start_bjt"],
+        "session_start_ms": sess["session_start_ms"],
         "generated_at": round(now, 1),
         "generated_bjt": fmt_bjt(now),
-        "started_at": round(state["started_at"], 1),
-        "started_bjt": fmt_bjt(state["started_at"]),
-        "samples": samples_n,
+        "started_at": sess_ts,
+        "started_bjt": sess["session_start_bjt"],
+        "samples": sview["session_samples"],
         "job_alias": job_alias,
         "expected_rate_gbps": expected_rate,
         "guard_summary": guard_summary,
