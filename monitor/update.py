@@ -1463,6 +1463,11 @@ def main():
                 cluster["probe"] = probe_hosts(jm["name"], jm["nodes"], job, cached)
             except Exception as e:
                 print("probe fail:",type(e).__name__)
+        try:
+            import ib_collector
+            ib_collector.collect_ib(job, jm, DATA_DIR)
+        except Exception as e:
+            print("ib collect fail:", type(e).__name__, e)
     history = (cluster.get("probe") or {}).get("history") or cached
     cluster["network_windows"] = network_windows(history, jm["name"], jm["nodes"])
     # Keep the full history aggregated and a short per-node comparison window.
