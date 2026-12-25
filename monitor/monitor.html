@@ -1046,7 +1046,7 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
     <span id="updTime">加载中…</span>
     <button class="btn" id="btnRefresh" type="button">立即刷新</button>
     <div id="modelMascot" title="Agent 模型形象" aria-label="当前 Agent 模型形象">
-      <span class="mAv" id="mAv"></span><span class="mName" id="mName">浑圆</span>
+      <span class="mAv" id="mAv"></span><span class="mName" id="mName">反重力</span>
     </div>
   </div>
 </div></header>
@@ -5163,6 +5163,34 @@ applyTheme(document.documentElement.dataset.theme);
 
 /* 右上角模型卡通形象：按 agent 型号自动匹配 VLM 家族，腾讯混元使用官方标志 */
 const MODEL_FAMILIES=[
+  {test:/(antigravity|反重力|agy)/i,key:'antigravity',name:'反重力',family:'Antigravity · Gemini',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
+    <defs>
+      <clipPath id="${id}c"><path d="M51.2 50.8c2.6 1.9 6.2.6 2.8-2.8C44.5 38.6 42.6 12 32 12S19.5 38.6 10 48c-3.4 3.4.2 4.7 2.8 2.8 9-6.6 8.3-17.6 19.2-17.6s10.2 11 19.2 17.6z"/></clipPath>
+      <linearGradient id="${id}b" x1="16" y1="54" x2="48" y2="20" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#2e8bff"/><stop offset=".52" stop-color="#3186ff"/><stop offset="1" stop-color="#4e8fff"/>
+      </linearGradient>
+      <radialGradient id="${id}y" cx="26" cy="14" r="14" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#fbbc05"/><stop offset=".65" stop-color="#fbbc05" stop-opacity=".55"/><stop offset="1" stop-color="#fbbc05" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="${id}g" cx="19" cy="24" r="15" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#34a853"/><stop offset=".6" stop-color="#34a853" stop-opacity=".55"/><stop offset="1" stop-color="#34a853" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="${id}r" cx="39" cy="17" r="17" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#ea4335"/><stop offset=".55" stop-color="#ea4335" stop-opacity=".6"/><stop offset="1" stop-color="#ea4335" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="${id}c2" cx="18" cy="46" r="16" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="#2ec5ff" stop-opacity=".75"/><stop offset="1" stop-color="#2ec5ff" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <circle cx="32" cy="32" r="32" fill="#f8fafd"/>
+    <g clip-path="url(#${id}c)">
+      <rect x="0" y="0" width="64" height="64" fill="url(#${id}b)"/>
+      <rect x="0" y="0" width="64" height="64" fill="url(#${id}g)"/>
+      <rect x="0" y="0" width="64" height="64" fill="url(#${id}r)"/>
+      <rect x="0" y="0" width="64" height="64" fill="url(#${id}y)"/>
+      <rect x="0" y="0" width="64" height="64" fill="url(#${id}c2)"/>
+    </g>
+  </svg>`},
   {test:/(hunyuan|hy[-_]?\d|tencent|yuanbao|浑元|混元)/i,key:'hunyuan',name:'浑圆',family:'腾讯混元',svg:id=>`<svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">
     <ellipse cx="20" cy="59" rx="5.5" ry="3" fill="#0044b8"/><ellipse cx="44" cy="59" rx="5.5" ry="3" fill="#0044b8"/>
     <g transform="translate(6 5) scale(1.13)">
@@ -5283,7 +5311,7 @@ function mascotOf(model){
 }
 function renderMascot(){
   const query=new URLSearchParams(location.search).get('model');
-  const model=query||D?.agent_model||'hy4-flash-free';
+  const model=query||D?.agent_model||'antigravity-gemini';
   const m=mascotOf(model),el=$('#modelMascot');
   if(!el)return;
   $('#mAv').innerHTML=m.svg('mav');
