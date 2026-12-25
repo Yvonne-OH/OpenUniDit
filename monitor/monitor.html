@@ -688,79 +688,78 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
 #sigmaScope[hidden]{display:none}
 #sigmaScope{width:fit-content}
 #chSigmaHeat .sigmaPending,#chSigmaLines .sigmaPending{padding:16px;border-radius:10px;background:var(--card2);color:var(--sub);font-size:13px}
-/* Sigma window detail table (polished v2) */
+/* Sigma window detail table (calm editorial v3) */
 .sgTblHead{display:flex;align-items:baseline;justify-content:space-between;gap:6px 14px;flex-wrap:wrap}
 .sgTblMeta{font-size:11.5px;color:var(--sub);font-variant-numeric:tabular-nums}
-.sgSumStrip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:13px}
-.sgKpi{display:flex;flex-direction:column;gap:2px;padding:10px 13px;border-radius:12px;background:var(--card2);border:1px solid var(--line2);min-width:0;font-variant-numeric:tabular-nums}
-.sgKpi .sl{font-size:11px;font-weight:500;color:var(--sub);line-height:1.35}
-.sgKpi .sv{font-size:19px;font-weight:700;letter-spacing:-.35px;color:var(--ink);line-height:1.2}
+.sgSumStrip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:16px;padding:12px 0 16px;border-top:1px solid var(--line2);border-bottom:1px solid var(--line2);gap:0}
+.sgKpi{display:flex;flex-direction:column;gap:3px;padding:0 18px;min-width:0;font-variant-numeric:tabular-nums;border-left:1px solid var(--line2)}
+.sgKpi:first-child{padding-left:0;border-left:0}
+.sgKpi .sl{font-size:11px;font-weight:500;color:var(--sub);line-height:1.3}
+.sgKpi .sv{font-size:21px;font-weight:700;letter-spacing:-.4px;color:var(--ink);line-height:1.18}
 .sgKpi .sv.down{color:var(--blue)}
 .sgKpi .sv.up{color:var(--red)}
 .sgKpi .sv.ok{color:var(--green)}
 .sgKpi .sf{font-size:11px;color:var(--sub);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sgScrollHint{display:none;margin-top:9px;font-size:11px;color:var(--sub)}
-@media (max-width:760px){.sgScrollHint{display:block}.sgSumStrip{grid-template-columns:repeat(2,minmax(0,1fr))}table.sgTbl td.bkt,table.sgTbl th.bkt{box-shadow:1px 0 0 var(--line2)}}
-.sgWrap{margin-top:12px;border:1px solid var(--line);border-radius:13px;overflow:auto;-webkit-overflow-scrolling:touch}
-table.sgTbl{width:100%;font-size:12px;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
-table.sgTbl th,table.sgTbl td{padding:10px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
-table.sgTbl thead th{position:sticky;top:0;z-index:2;background:var(--card2);color:var(--sub);font-size:11px;font-weight:600;letter-spacing:.01em;white-space:nowrap;border-bottom:1px solid var(--line);vertical-align:bottom}
+.sgScrollHint{display:none;margin-top:10px;font-size:11px;color:var(--sub)}
+@media (max-width:760px){
+  .sgScrollHint{display:block}
+  .sgSumStrip{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 0}
+  .sgKpi{padding:0 12px}
+  .sgKpi:nth-child(odd){padding-left:0;border-left:0}
+  table.sgTbl td.bkt,table.sgTbl th.bkt{box-shadow:1px 0 0 var(--line2)}
+}
+.sgWrap{margin-top:4px;overflow:auto;-webkit-overflow-scrolling:touch}
+table.sgTbl{width:100%;font-size:12.5px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+table.sgTbl th,table.sgTbl td{padding:11px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
+table.sgTbl th:first-child,table.sgTbl td:first-child{padding-left:10px}
+table.sgTbl th:last-child,table.sgTbl td:last-child{padding-right:4px}
+table.sgTbl thead th{position:sticky;top:0;z-index:2;background:var(--card);color:var(--sub);font-size:11px;font-weight:500;letter-spacing:.01em;white-space:nowrap;border-bottom:1px solid var(--line);vertical-align:bottom;padding-top:12px;padding-bottom:9px}
 table.sgTbl th.num,table.sgTbl td.num{text-align:right}
 table.sgTbl tbody tr{transition:background .12s ease}
-table.sgTbl tbody tr:nth-child(even) td{background:rgba(128,128,140,.024)}
-:root[data-theme=dark] table.sgTbl tbody tr:nth-child(even) td{background:rgba(255,255,255,.020)}
-table.sgTbl tbody tr:hover td{background:rgba(0,113,227,.052)}
-:root[data-theme=dark] table.sgTbl tbody tr:hover td{background:rgba(64,156,255,.095)}
-table.sgTbl tbody tr:last-child td{border-bottom:0}
-table.sgTbl tfoot td{background:var(--card2);border-top:1px solid var(--line);border-bottom:0;font-weight:650;color:var(--ink);padding:11px 12px}
-table.sgTbl td.bkt,table.sgTbl th.bkt{position:sticky;left:0;z-index:1;background:inherit}
-table.sgTbl tbody tr:nth-child(odd) td.bkt{background:var(--card)}
-table.sgTbl tbody tr:nth-child(even) td.bkt{background:color-mix(in srgb,var(--card) 97.5%,var(--ink) 2.5%)}
-table.sgTbl tbody tr:hover td.bkt{background:color-mix(in srgb,var(--card) 94.8%,var(--blue) 5.2%)}
-table.sgTbl thead th.bkt{z-index:3;background:var(--card2)}
-table.sgTbl tfoot td.bkt{background:var(--card2)}
-.bktTag{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;font-weight:600;color:var(--ink);padding:2.5px 8px;border-radius:7px;background:var(--card2);border:1px solid var(--line)}
-.sgTbl tbody tr.best td .bktTag{color:var(--blue);border-color:rgba(0,113,227,.38);background:rgba(0,113,227,.07)}
-:root[data-theme=dark] .sgTbl tbody tr.best td .bktTag{color:#6eb6ff;border-color:rgba(110,182,255,.42);background:rgba(64,156,255,.12)}
-.sgShare{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:100px}
-.sgBar{width:50px;height:6px;border-radius:999px;background:var(--line2);box-shadow:inset 0 0 0 1px var(--line2);overflow:hidden;flex:none}
-.sgBar i{display:block;height:100%;min-width:3px;border-radius:999px;background:linear-gradient(90deg,var(--teal),#38b2d4)}
-.sgMu{font-size:12.5px;font-weight:700;color:var(--ink)}
-.sgBase{color:var(--sub);font-weight:500}
+table.sgTbl tbody tr:hover td{background:rgba(0,113,227,.035)}
+:root[data-theme=dark] table.sgTbl tbody tr:hover td{background:rgba(255,255,255,.035)}
+table.sgTbl tbody tr.best td:first-child{box-shadow:inset 3px 0 0 var(--blue)}
+table.sgTbl tbody tr:last-child td{border-bottom:1px solid var(--line)}
+table.sgTbl tfoot td{background:transparent;border-bottom:0;font-weight:650;color:var(--ink);padding:12px 12px}
+table.sgTbl tfoot td:first-child{padding-left:10px}
+table.sgTbl tfoot td:last-child{padding-right:4px}
+table.sgTbl td.bkt,table.sgTbl th.bkt{position:sticky;left:0;z-index:1;background:var(--card)}
+table.sgTbl thead th.bkt{z-index:3}
+.bktTxt{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
+.sgTbl tbody tr.best .bktTxt{color:var(--blue)}
+:root[data-theme=dark] .sgTbl tbody tr.best .bktTxt{color:#6eb6ff}
+.sgShare{display:inline-flex;align-items:center;justify-content:flex-end;gap:9px;min-width:96px}
+.sgBar{width:46px;height:3px;border-radius:999px;background:var(--line2);overflow:hidden;flex:none}
+.sgBar i{display:block;height:100%;min-width:2px;border-radius:999px;background:var(--teal);opacity:.82}
+.sgMu{font-size:13px;font-weight:650;color:var(--ink)}
+.sgBase{color:var(--sub);font-weight:400}
 .sgStd{color:var(--sub)}
-.sgRel{display:inline-flex;align-items:center;justify-content:flex-end;gap:7px;min-width:116px}
-.sgDivBar{position:relative;width:44px;height:6px;border-radius:999px;background:var(--line2);flex:none;overflow:hidden}
-.sgDivBar::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--line);z-index:1}
-.sgDivBar i{position:absolute;top:0;bottom:0;min-width:2.5px;border-radius:999px}
-.sgDivBar i.down{background:var(--blue)}
-.sgDivBar i.up{background:var(--red)}
-.sgPill{display:inline-flex;align-items:center;justify-content:flex-end;gap:2.5px;min-width:68px;font-size:11.5px;font-weight:650;padding:2px 8px;border-radius:999px;line-height:1.4;white-space:nowrap}
-.sgPill em{font-style:normal;font-size:8.5px;line-height:1;opacity:.85}
-.sgPill.down{color:var(--blue);background:rgba(0,113,227,.10)}
-.sgPill.down.hi{color:#fff;background:var(--blue)}
-.sgPill.up{color:var(--red);background:rgba(215,0,21,.10)}
-.sgPill.up.hi{color:#fff;background:var(--red)}
-.sgPill.flat{color:var(--sub);background:var(--card2);border:1px solid var(--line2)}
-:root[data-theme=dark] .sgPill.down{color:#6eb6ff;background:rgba(64,156,255,.16)}
-:root[data-theme=dark] .sgPill.down.hi{color:#0b0b0d;background:#6eb6ff}
-:root[data-theme=dark] .sgPill.up{color:#ff6961;background:rgba(255,69,58,.16)}
-:root[data-theme=dark] .sgPill.up.hi{color:#0b0b0d;background:#ff6961}
-.sgAxisHead{display:flex;justify-content:space-between;font-size:9.5px;font-weight:500;color:var(--sub2);width:140px;margin:3px 0 0 auto;letter-spacing:0}
-.sgRng{display:grid;gap:3px;min-width:140px;justify-items:end}
-.sgRngSvg{display:block;width:140px;height:16px;overflow:visible}
-.sgRngTxt{font-size:10.5px;color:var(--sub);line-height:1.2;white-space:nowrap}
-.sgFootNote{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:11px;color:var(--sub);align-items:center}
+.sgDelta{display:inline-flex;align-items:center;justify-content:flex-end;gap:3px;font-size:12px;font-weight:600;white-space:nowrap;padding:2px 8px;border-radius:999px;line-height:1.45;min-width:66px}
+.sgDelta em{font-style:normal;font-size:8px;opacity:.85}
+.sgDelta.down{color:var(--blue);background:transparent}
+.sgDelta.down.hi{color:var(--blue);background:rgba(0,113,227,.11)}
+.sgDelta.up{color:var(--red);background:transparent}
+.sgDelta.up.hi{color:var(--red);background:rgba(215,0,21,.10)}
+.sgDelta.flat{color:var(--sub);font-weight:500;background:transparent}
+:root[data-theme=dark] .sgDelta.down{color:#6eb6ff}
+:root[data-theme=dark] .sgDelta.down.hi{color:#8cc8ff;background:rgba(64,156,255,.18)}
+:root[data-theme=dark] .sgDelta.up{color:#ff6961}
+:root[data-theme=dark] .sgDelta.up.hi{color:#ff8a84;background:rgba(255,69,58,.18)}
+.sgAxisHead{display:flex;justify-content:space-between;font-size:9.5px;font-weight:400;color:var(--sub2);width:148px;margin:3px 0 0 auto;letter-spacing:0}
+.sgRng{display:grid;gap:2px;min-width:148px;justify-items:end}
+.sgRngSvg{display:block;width:148px;height:14px;overflow:visible}
+.sgRngTxt{font-size:10.5px;color:var(--sub);line-height:1.25;white-space:nowrap}
+.sgFootNote{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;padding-top:2px;font-size:11px;color:var(--sub);align-items:center}
 .sgFootNote span{display:inline-flex;align-items:center;gap:5px}
-.sgFootNote i.markBase{display:inline-block;width:2px;height:10px;border-radius:1px;border:1px solid var(--sub);background:var(--card)}
+.sgFootNote i.markBase{display:inline-block;width:2px;height:10px;border-radius:1px;border-left:1.5px dashed var(--sub)}
 @media (max-width:520px){
-  table.sgTbl th,table.sgTbl td{padding:8px 8px}
-  .sgKpi .sv{font-size:17px}
-  .sgBar,.sgDivBar{display:none}
-  .sgShare,.sgRel{min-width:auto}
-  .sgRng,.sgAxisHead{min-width:118px;width:118px}
-  .sgRngSvg{width:118px}
+  table.sgTbl th,table.sgTbl td{padding:9px 8px}
+  .sgKpi .sv{font-size:18px}
+  .sgBar{display:none}
+  .sgShare{min-width:auto}
+  .sgRng,.sgAxisHead{min-width:120px;width:120px}
+  .sgRngSvg{width:120px}
 }
-
 /* IB Network panel */
 .ibStatPill{display:inline-flex;align-items:center;gap:5px;padding:2.5px 9px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.4;white-space:nowrap;border:1px solid transparent}
 .ibStatPill i{width:6px;height:6px;border-radius:50%;flex:none}
@@ -929,6 +928,26 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
   .foldGauge{width:108px;height:108px}
   .foldGauge svg{width:108px;height:108px}
   .foldMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* Probe trend 2x2 telemetry grid */
+.prHead{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap}
+.prHeadR{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.prSubMeta{font-size:11.5px;color:var(--sub);font-variant-numeric:tabular-nums}
+.prGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+.prTile{padding:13px 15px 11px;border-radius:13px;background:var(--card2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:8px;min-width:0;font-variant-numeric:tabular-nums}
+.prTileTop{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.prTileLab{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:550;color:var(--sub)}
+.prTileLab i{width:7px;height:7px;border-radius:50%;flex:none}
+.prTileTag{font-size:10.5px;font-weight:600;padding:1.5px 7px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--sub);white-space:nowrap}
+.prTileValRow{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.prTileVal{font-size:23px;font-weight:700;letter-spacing:-.5px;color:var(--ink);line-height:1.1}
+.prTileVal small{font-size:12px;font-weight:500;color:var(--sub);letter-spacing:0;margin-left:2px}
+.prTileRng{font-size:11px;color:var(--sub);white-space:nowrap}
+.prTilePlot{width:100%;height:88px;position:relative}
+.prTileFoot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;font-size:11px;color:var(--sub);flex-wrap:wrap;font-variant-numeric:tabular-nums}
+@media (max-width:760px){
+  .prGrid{grid-template-columns:1fr;gap:10px}
 }
 </style>
 </head>
@@ -1182,8 +1201,18 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
     <div class="grid g4" id="clusterTiles"></div>
     <div class="grid g4" id="probeGauges"></div>
     <div class="card" id="probeTrendCard">
-      <h3>实采趋势 <em>GPU 利用率 / 总功耗 / 最高温度 / 可用内存最低 · 原始采样，未平滑</em><span class="tail" id="probeTrendMeta"></span></h3>
-      <div class="chart" id="chPrTrend"></div>
+      <div class="prHead">
+        <h3 style="margin:0">实采趋势 <em>原始采样，未平滑</em></h3>
+        <div class="prHeadR">
+          <span class="prSubMeta" id="probeTrendMeta"></span>
+          <div class="tabs" id="probeScopeTabs" role="group" aria-label="实采趋势时间范围">
+            <button type="button" data-pscope="steady" aria-pressed="true">稳态视角</button>
+            <button type="button" data-pscope="all" aria-pressed="false">全程</button>
+          </div>
+        </div>
+      </div>
+      <div class="prGrid" id="chPrTrend"></div>
+      <div class="prTileFoot" id="probeTrendFoot"></div>
     </div>
     <div class="card" id="nodeDist"><h3>节点分布</h3></div>
     <div class="card" id="nodeStatus">
@@ -2315,34 +2344,32 @@ function render(){
       ].join('');
       const rngSvg=(b,bMu)=>{
         const lo=Math.max(0,b.mu-b.std), hi=b.mu+b.std;
-        const px=v=>(5+Math.max(0,Math.min(1,v/maxHi))*130).toFixed(1);
+        const px=v=>(5+Math.max(0,Math.min(1,v/maxHi))*138).toFixed(1);
         const x1=px(lo), x2=px(hi), xm=px(b.mu);
         const col=cssVar('--blue'), trk=cssVar('--line'), card=cssVar('--card'), sub=cssVar('--sub');
-        const baseTick=(bMu!=null&&Number.isFinite(bMu))?`<line x1="${px(bMu)}" x2="${px(bMu)}" y1="2.5" y2="13.5" stroke="${sub}" stroke-width="1.3" stroke-dasharray="2 1.5" opacity=".85"/>`:'';
-        return `<svg class="sgRngSvg" viewBox="0 0 140 16" aria-hidden="true">`+
-          `<line x1="5" x2="135" y1="8" y2="8" stroke="${trk}" stroke-width="1"/>`+
-          `<line x1="${x1}" x2="${x2}" y1="8" y2="8" stroke="${col}" stroke-width="3" stroke-opacity=".36" stroke-linecap="round"/>`+
-          `<line x1="${x1}" x2="${x1}" y1="4" y2="12" stroke="${col}" stroke-width="1.3" stroke-opacity=".75"/>`+
-          `<line x1="${x2}" x2="${x2}" y1="4" y2="12" stroke="${col}" stroke-width="1.3" stroke-opacity=".75"/>`+
+        const baseTick=(bMu!=null&&Number.isFinite(bMu))?`<line x1="${px(bMu)}" x2="${px(bMu)}" y1="2" y2="12" stroke="${sub}" stroke-width="1.2" stroke-dasharray="2 1.5" opacity=".75"/>`:'';
+        return `<svg class="sgRngSvg" viewBox="0 0 148 14" aria-hidden="true">`+
+          `<line x1="5" x2="143" y1="7" y2="7" stroke="${trk}" stroke-width="1"/>`+
+          `<line x1="${x1}" x2="${x2}" y1="7" y2="7" stroke="${col}" stroke-width="2.4" stroke-opacity=".30" stroke-linecap="round"/>`+
+          `<line x1="${x1}" x2="${x1}" y1="4" y2="10" stroke="${col}" stroke-width="1.1" stroke-opacity=".6"/>`+
+          `<line x1="${x2}" x2="${x2}" y1="4" y2="10" stroke="${col}" stroke-width="1.1" stroke-opacity=".6"/>`+
           baseTick+
-          `<circle cx="${xm}" cy="8" r="3.4" fill="${col}" stroke="${card}" stroke-width="1.3"/>`+
+          `<circle cx="${xm}" cy="7" r="3" fill="${col}" stroke="${card}" stroke-width="1.2"/>`+
           `</svg>`;
       };
       const rows=bk.map((b,i)=>{
-        const pct=100*b.n/totN, barW=Math.max(2,pct/maxPct*100);
+        const pct=100*b.n/totN, barW=Math.max(3,pct/maxPct*100);
         const r=showDelta?rels[i]:null, rc=clsRel(r);
         const bMu=showDelta?baseline.buckets[i].mu:null;
         const isBest=showDelta&&Number.isFinite(r)&&r<0&&Math.abs(r-bestRel)<1e-6;
-        const isHi=rc!=='flat'&&Math.abs(r)>=Math.max(3,maxAbsRel*0.6);
-        const halfW=Number.isFinite(r)?Math.min(50,Math.abs(r)/maxAbsRel*50):0;
-        const divStyle=rc==='flat'?'display:none':(r<0?`right:50%;width:${halfW.toFixed(1)}%`:`left:50%;width:${halfW.toFixed(1)}%`);
+        const isHi=rc!=='flat'&&Math.abs(r)>=Math.max(2.5,maxAbsRel*0.55);
         const lo=b.mu-b.std, hi=b.mu+b.std;
         return `<tr class="${isBest?'best':''}">`+
-          `<td class="bkt"><span class="bktTag">${b.lo.toFixed(1)}–${b.hi.toFixed(1)}</span></td>`+
+          `<td class="bkt"><span class="bktTxt">${b.lo.toFixed(1)}–${b.hi.toFixed(1)}</span></td>`+
           `<td class="num">${fmtInt(b.n)}</td>`+
           `<td class="num"><div class="sgShare"><span class="sgBar"><i style="width:${barW.toFixed(1)}%"></i></span><span>${pct.toFixed(1)}%</span></div></td>`+
           `<td class="num"><span class="sgMu">${b.mu.toFixed(4)}</span></td>`+
-          (showDelta?`<td class="num"><span class="sgBase">${bMu.toFixed(4)}</span></td><td class="num"><div class="sgRel"><span class="sgDivBar"><i class="${rc}" style="${divStyle}"></i></span><span class="sgPill ${rc}${isHi?' hi':''}">${glyphRel(r)}${fmtRel(r)}</span></div></td>`:'')+
+          (showDelta?`<td class="num"><span class="sgBase">${bMu.toFixed(4)}</span></td><td class="num"><span class="sgDelta ${rc}${isHi?' hi':''}">${glyphRel(r)}${fmtRel(r)}</span></td>`:'')+
           `<td class="num"><span class="sgStd">${b.std.toFixed(4)}</span></td>`+
           `<td class="num"><div class="sgRng" title="μ − 1 std = ${lo.toFixed(4)}，μ = ${b.mu.toFixed(4)}，μ + 1 std = ${hi.toFixed(4)}${bMu!=null?`，基线 μ = ${bMu.toFixed(4)}`:''}">${rngSvg(b,bMu)}<span class="sgRngTxt">${lo.toFixed(4)} – ${hi.toFixed(4)}</span></div></td>`+
           `</tr>`;
@@ -2352,9 +2379,9 @@ function render(){
         `<td class="num">${fmtInt(totN)}</td>`+
         `<td class="num">100.0%</td>`+
         `<td class="num"><span class="sgMu">${wMu!=null?wMu.toFixed(4):'—'}</span></td>`+
-        (showDelta?`<td class="num"><span class="sgBase">${wBase!=null?wBase.toFixed(4):'—'}</span></td><td class="num"><span class="sgPill ${clsRel(wRel)}">${glyphRel(wRel)}${fmtRel(wRel)}</span></td>`:'')+
+        (showDelta?`<td class="num"><span class="sgBase">${wBase!=null?wBase.toFixed(4):'—'}</span></td><td class="num"><span class="sgDelta ${clsRel(wRel)}">${glyphRel(wRel)}${fmtRel(wRel)}</span></td>`:'')+
         `<td class="num sgStd">—</td>`+
-        `<td class="num sgStd">同轴 0–${maxHi.toFixed(2)}</td>`+
+        `<td class="num sgStd" style="font-weight:500">同轴 0–${maxHi.toFixed(2)}</td>`+
         `</tr></tfoot>`;
       $('#sigmaTable').innerHTML=`<thead><tr>`+
         `<th class="bkt">σ 桶</th>`+
@@ -2923,6 +2950,158 @@ function renderNodeCards(pl,nd){
     </div>`;
   }).join('');
 }
+
+let probeScope='steady', _lastProbeArgs=null;
+function renderProbeGrid(ph, pl, hm, hms, num){
+  _lastProbeArgs={ph, pl, hm, hms, num};
+  const host=$('#chPrTrend'), meta=$('#probeTrendMeta'), foot=$('#probeTrendFoot');
+  if(!host)return;
+  if(!ph.length){host.innerHTML='<div class="empty" style="grid-column:1/-1">等待实采数据</div>';if(meta)meta.textContent='';if(foot)foot.textContent='';return}
+  // Detect cold-boot warmup prefix (GPU util_mean < 50% before steady training starts)
+  let warmEnd=0;
+  for(let i=0;i<ph.length;i++){
+    const u=ph[i]?.summary?.util_mean;
+    if(Number.isFinite(u)&&u>=50){warmEnd=i;break}
+  }
+  const hasWarm=warmEnd>0&&ph.length-warmEnd>=4;
+  const view=probeScope==='steady'&&hasWarm?ph.slice(warmEnd):ph;
+  const pxs=view.map(x=>x.time);
+  const n=pxs.length;
+  const metrics=[
+    {key:'util',name:'GPU 利用率',color:cssVar('--greenb'),unit:'%',digits:1,
+      ys:view.map(x=>num(x.summary.util_mean)),loArr:view.map(x=>num(x.summary.util_min)),hiArr:view.map(x=>num(x.summary.util_max)),
+      capMax:100,note:(vals,avg)=>`均值 ${fmt(avg,1)}%`},
+    {key:'pwr',name:'GPU 总功耗',color:cssVar('--purple'),unit:'kW',digits:1,
+      ys:view.map(x=>num(x.summary.power_total==null?null:x.summary.power_total/1000)),
+      note:(vals,avg)=>`均值 ${fmt(avg,1)} kW`},
+    {key:'temp',name:'GPU 最高温度',color:cssVar('--orange'),unit:'°C',digits:0,
+      ys:view.map(x=>num(x.summary.temp_max)),
+      note:(vals)=>`峰值 ${fmt(Math.max(...vals),0)}°C`},
+    {key:'mem',name:'整机可用内存最低',color:cssVar('--teal'),unit:'GiB',digits:1,
+      ys:view.map(x=>num(x.summary.mem_avail_min)),
+      note:(vals)=>{const d=vals.at(-1)-vals[0];return `${d>=0?'+':'−'}${fmt(Math.abs(d),1)} GiB`}},
+  ];
+  const mMeta=metrics.map(m=>{
+    const vals=m.ys.filter(Number.isFinite);
+    const has=vals.length>0;
+    const cur=has?vals.at(-1):null;
+    const avg=has?vals.reduce((a,b)=>a+b,0)/vals.length:null;
+    let dLo=has?Math.min(...vals):0, dHi=has?Math.max(...vals):1;
+    // Include min/max node band gently for GPU util in steady mode without crushing mean line
+    if(m.loArr&&m.hiArr&&probeScope==='steady'){
+      const loVals=m.loArr.filter(Number.isFinite);
+      if(loVals.length)dLo=Math.min(dLo,Math.min(...loVals));
+    }
+    let lo=dLo, hi=dHi;
+    if(has&&hi===lo){lo-=1;hi+=1}
+    const pad=(hi-lo)*0.16;
+    lo=m.key==='util'?Math.max(0,Math.floor((lo-pad)/5)*5):(m.key==='temp'?Math.max(0,Math.floor(lo-Math.max(2,pad))):Math.max(0,lo-pad));
+    hi=m.capMax!=null?Math.min(m.capMax,Math.ceil((hi+pad)/5)*5):hi+pad;
+    if(m.key==='util'&&hi-lo<10)lo=Math.max(0,hi-10);
+    if(m.key==='mem'&&hi-lo<4){const mid=(hi+lo)/2;lo=Math.max(0,mid-2);hi=mid+2}
+    return {...m,vals,has,cur,avg,dLo:has?Math.min(...vals):0,dHi:has?Math.max(...vals):0,lo,hi};
+  });
+  host.innerHTML=mMeta.map(m=>`
+    <div class="prTile" data-prk="${m.key}">
+      <div class="prTileTop">
+        <span class="prTileLab"><i style="background:${m.color}"></i>${esc(m.name)}</span>
+        <span class="prTileTag">${m.has?esc(m.note(m.vals,m.avg)):'—'}</span>
+      </div>
+      <div class="prTileValRow">
+        <span class="prTileVal">${m.cur!=null?fmt(m.cur,m.digits):'—'}<small>${esc(m.unit)}</small></span>
+        <span class="prTileRng">${m.has?`区间 ${fmt(m.dLo,m.digits)}–${fmt(m.dHi,m.digits)} ${esc(m.unit)}`:'暂无采样'}</span>
+      </div>
+      <div class="prTilePlot" id="prPlot_${m.key}"></div>
+    </div>`).join('');
+  const xmin=pxs[0], xmax=pxs.at(-1), xspan=(xmax-xmin)||1;
+  const line=cssVar('--line'), sub=cssVar('--sub'), sub2=cssVar('--sub2'), card=cssVar('--card');
+  const svgs=[];
+  mMeta.forEach((m,mi)=>{
+    const phost=document.getElementById('prPlot_'+m.key);
+    if(!phost||!m.has)return;
+    const W=Math.max(220,Math.round(phost.clientWidth||440)), H=88, M={l:38,r:8,t:6,b:18};
+    const pw=Math.max(40,W-M.l-M.r), ph2=Math.max(28,H-M.t-M.b);
+    const X=i=>n<2?M.l+pw/2:M.l+(pxs[i]-xmin)/xspan*pw;
+    const Y=v=>M.t+ph2-((v-m.lo)/(m.hi-m.lo))*ph2;
+    const gid='prg'+mi+Math.random().toString(36).slice(2,6);
+    const af=v=>m.key==='mem'?fmtInt(Math.round(v)):fmt(v,m.hi-m.lo>=8?0:1);
+    let svgS=`<svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;font-family:var(--font)" role="img" aria-label="${esc(m.name)}">`;
+    svgS+=`<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${withAlpha(m.color,.16)}"/><stop offset="1" stop-color="${withAlpha(m.color,.01)}"/></linearGradient></defs>`;
+    [m.lo,m.hi].forEach(t=>{
+      const y=Y(t);
+      svgS+=`<line x1="${M.l}" x2="${W-M.r}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${line}" stroke-width="1"/>`;
+      svgS+=`<text x="${M.l-6}" y="${(y+(t===m.hi?7.5:1)).toFixed(1)}" text-anchor="end" font-size="9.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${esc(af(t))}</text>`;
+    });
+    // Start / mid / end time ticks
+    const ticks=n<2?[0]:(W<300?[0,n-1]:[0,Math.floor((n-1)/2),n-1]);
+    ticks.forEach((ti,k)=>{
+      svgS+=`<text x="${X(ti).toFixed(1)}" y="${H-3}" text-anchor="${ticks.length===1?'middle':k===0?'start':k===ticks.length-1?'end':'middle'}" font-size="9.5" fill="${sub2}" style="font-variant-numeric:tabular-nums">${hm(pxs[ti])}</text>`;
+    });
+    // Draw subtle mean dashed line
+    if(m.avg!=null){
+      const ay=Y(m.avg);
+      svgS+=`<line x1="${M.l}" x2="${W-M.r}" y1="${ay.toFixed(1)}" y2="${ay.toFixed(1)}" stroke="${sub2}" stroke-width="1" stroke-dasharray="3 3" opacity=".55"/>`;
+    }
+    // Draw crisp GPU util node min-max band gently
+    if(m.key==='util'&&Array.isArray(m.hiArr)&&Array.isArray(m.loArr)){
+      let top='',bot='';
+      for(let i=0;i<n;i++){
+        if(!Number.isFinite(m.hiArr[i])||!Number.isFinite(m.loArr[i]))continue;
+        top+=(top?' L ':'M ')+X(i).toFixed(1)+' '+Y(Math.min(m.hi,m.hiArr[i])).toFixed(1);
+        bot=' L '+X(i).toFixed(1)+' '+Y(Math.max(m.lo,m.loArr[i])).toFixed(1)+bot;
+      }
+      if(top)svgS+=`<path d="${top+bot} Z" fill="${withAlpha(m.color,.09)}"/>`;
+    }
+    // Main crisp raw line + whisper tint
+    let d='', fi=null, li=null;
+    for(let i=0;i<n;i++){
+      const v=m.ys[i];
+      if(!Number.isFinite(v))continue;
+      d+=(d?' L ':'M ')+X(i).toFixed(1)+' '+Y(v).toFixed(1);
+      if(fi===null)fi=i; li=i;
+    }
+    if(d&&li>fi){
+      svgS+=`<path d="${d} L ${X(li).toFixed(1)} ${(M.t+ph2).toFixed(1)} L ${X(fi).toFixed(1)} ${(M.t+ph2).toFixed(1)} Z" fill="url(#${gid})"/>`;
+      svgS+=`<path d="${d}" fill="none" stroke="${m.color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`;
+    }
+    if(li!=null)svgS+=`<circle cx="${X(li).toFixed(1)}" cy="${Y(m.ys[li]).toFixed(1)}" r="2.8" fill="${m.color}" stroke="${card}" stroke-width="1.4"/>`;
+    svgS+=`<g class="ov"></g><rect class="hit" x="${M.l}" y="${M.t}" width="${pw}" height="${ph2}" fill="transparent"/></svg>`;
+    phost.innerHTML=svgS;
+    const svg=phost.querySelector('svg'), ov=svg.querySelector('.ov');
+    svgs.push({svg,ov,W,M,pw,ph2,X,Y,m});
+  });
+  // Synchronized crosshair across all 4 cards
+  const clearAll=()=>{svgs.forEach(o=>o.ov.innerHTML='');hideTip()};
+  svgs.forEach(src=>{
+    src.svg.addEventListener('mousemove',e=>{
+      const rect=src.svg.getBoundingClientRect(), px=(e.clientX-rect.left)*(src.W/rect.width);
+      if(px<src.M.l-4||px>src.W-src.M.r+4||e.clientY<rect.top||e.clientY>rect.bottom){clearAll();return}
+      const tv=xmin+Math.max(0,Math.min(1,(px-src.M.l)/src.pw))*xspan;
+      let bi=0, bd=Infinity;
+      pxs.forEach((t,k)=>{const dd=Math.abs(t-tv);if(dd<bd){bd=dd;bi=k}});
+      let html=`<b>${hms(pxs[bi])}</b>`;
+      svgs.forEach(o=>{
+        const gx=o.X(bi), v=o.m.ys[bi];
+        let g=`<line x1="${gx.toFixed(1)}" x2="${gx.toFixed(1)}" y1="${o.M.t}" y2="${(o.M.t+o.ph2).toFixed(1)}" stroke="${sub}" stroke-width="1" stroke-dasharray="2.5 2.5" opacity=".55"/>`;
+        if(Number.isFinite(v))g+=`<circle cx="${gx.toFixed(1)}" cy="${o.Y(v).toFixed(1)}" r="3.4" fill="${card}" stroke="${o.m.color}" stroke-width="2"/>`;
+        o.ov.innerHTML=g;
+        html+=`<br><span style="color:${o.m.color}">●</span> ${esc(o.m.name)} <b>${Number.isFinite(v)?fmt(v,o.m.digits)+' '+o.m.unit:'—'}</b>`;
+      });
+      showTipAt(e.clientX,e.clientY,html);
+    });
+    src.svg.addEventListener('mouseleave',clearAll);
+  });
+  if(meta)meta.textContent=`${n} 次实采 · ${hm(pxs[0])}–${hm(pxs.at(-1))} · 最新 ${pl.time_bjt.slice(11)}`;
+  if(foot){
+    const warmTxt=hasWarm?(probeScope==='steady'?`已自动隐藏冷启动预热 ${warmEnd} 点（GPU &lt; 50%），切「全程」查看完整波形`:`已显示全部 ${ph.length} 次采样（含冷启动预热 ${warmEnd} 点）`):`共 ${ph.length} 次实采`;
+    foot.innerHTML=`<span>${warmTxt}</span><span>悬停任意卡片同步十字线 · 虚线为区间均值${probeScope==='steady'?' · GPU 浅色带为节点均值区间':''}</span>`;
+  }
+}
+$$('#probeScopeTabs button').forEach(b=>b.addEventListener('click',()=>{
+  probeScope=b.dataset.pscope;
+  $$('#probeScopeTabs button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  if(_lastProbeArgs)renderProbeGrid(_lastProbeArgs.ph,_lastProbeArgs.pl,_lastProbeArgs.hm,_lastProbeArgs.hms,_lastProbeArgs.num);
+}));
 function renderCluster(){
   if(!D.cluster) return;
   const cl=D.cluster, last=cl.latest, sum=last.summary||{}, hist=cl.history||[];
@@ -2944,7 +3123,7 @@ function renderCluster(){
     hideNodeTools();
     if(pg)pg.replaceChildren();
     for(const el of $$('#chPrTrend,#nodeGrid'))el.replaceChildren();
-    const tm=$('#probeTrendMeta'); if(tm)tm.textContent='';
+    const tm=$('#probeTrendMeta'), tf=$('#probeTrendFoot'); if(tm)tm.textContent=''; if(tf)tf.textContent='';
     $('#nodeSnapMeta').textContent='探针暂不可用，等待下次采样';
     return;
   }
@@ -2966,16 +3145,8 @@ function renderCluster(){
     gauge({compact:true,label:'GPU 总功耗',value:ps.power_total!=null?ps.power_total/1000:NaN,max:pmaxKw,unit:'kW',scale:`0–${fmt(pmaxKw,0)} kW · 实采峰值`,
       sub:`OOM 增量 ${ps.oom_delta_sum??'—'} · 显存最低余量 ${fmt(ps.fb_free_min,2)} GiB`,tone:'--purple',fmt:v=>fmt(v,1)}),
   ].join('');
-  // 实采趋势：4 行小倍数，共用时间轴
-  const pxs=ph.map(x=>x.time);
-  const rows=[
-    {name:'GPU 利用率',color:cssVar('--greenb'),ys:ph.map(x=>num(x.summary.util_mean)),lo:ph.map(x=>num(x.summary.util_min)),hi:ph.map(x=>num(x.summary.util_max)),unit:'%',digits:1,min:0,max:100},
-    {name:'GPU 总功耗',color:cssVar('--purple'),ys:ph.map(x=>num(x.summary.power_total==null?null:x.summary.power_total/1000)),unit:'kW',digits:1},
-    {name:'GPU 最高温度',color:cssVar('--redb'),ys:ph.map(x=>num(x.summary.temp_max)),unit:'°C',digits:0},
-    {name:'整机可用内存最低',color:cssVar('--teal'),ys:ph.map(x=>num(x.summary.mem_avail_min)),unit:'GiB',digits:1},
-  ];
-  trendStack('chPrTrend',{x:pxs,xfmt:hm,labels:pxs.map(hms),rows});
-  $('#probeTrendMeta').textContent=ph.length?`${ph.length} 次实采 · ${hm(pxs[0])}–${hm(pxs[pxs.length-1])} · 最新 ${pl.time_bjt}`:'';
+  // 实采趋势：2×2 精致遥测卡网格（默认稳态视角避开冷启动畸变，支持同步十字线）
+  renderProbeGrid(ph, pl, hm, hms, num);
   renderNodeCards(pl,nd);
   $('#nodeSnapMeta').textContent=`实采 ${pl.time_bjt} · ${ps.hosts} 节点 · ${ps.gpus} 卡${last.summary?" · GC / alloc 取 step "+fmtInt(last.step):""}`;
   $('#syncInfo').textContent+=' · 集群实采 '+pl.time_bjt;
