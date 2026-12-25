@@ -688,77 +688,78 @@ body[data-stats=pending] .main>section:not(#s-prog){display:none}
 #sigmaScope[hidden]{display:none}
 #sigmaScope{width:fit-content}
 #chSigmaHeat .sigmaPending,#chSigmaLines .sigmaPending{padding:16px;border-radius:10px;background:var(--card2);color:var(--sub);font-size:13px}
-/* Sigma window detail table (calm editorial v3) */
-.sgTblHead{display:flex;align-items:baseline;justify-content:space-between;gap:6px 14px;flex-wrap:wrap}
-.sgTblMeta{font-size:11.5px;color:var(--sub);font-variant-numeric:tabular-nums}
-.sgSumStrip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:16px;padding:12px 0 16px;border-top:1px solid var(--line2);border-bottom:1px solid var(--line2);gap:0}
-.sgKpi{display:flex;flex-direction:column;gap:3px;padding:0 18px;min-width:0;font-variant-numeric:tabular-nums;border-left:1px solid var(--line2)}
-.sgKpi:first-child{padding-left:0;border-left:0}
-.sgKpi .sl{font-size:11px;font-weight:500;color:var(--sub);line-height:1.3}
-.sgKpi .sv{font-size:21px;font-weight:700;letter-spacing:-.4px;color:var(--ink);line-height:1.18}
-.sgKpi .sv.down{color:var(--blue)}
-.sgKpi .sv.up{color:var(--red)}
-.sgKpi .sv.ok{color:var(--green)}
-.sgKpi .sf{font-size:11px;color:var(--sub);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sgScrollHint{display:none;margin-top:10px;font-size:11px;color:var(--sub)}
-@media (max-width:760px){
-  .sgScrollHint{display:block}
-  .sgSumStrip{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 0}
-  .sgKpi{padding:0 12px}
-  .sgKpi:nth-child(odd){padding-left:0;border-left:0}
-  table.sgTbl td.bkt,table.sgTbl th.bkt{box-shadow:1px 0 0 var(--line2)}
-}
-.sgWrap{margin-top:4px;overflow:auto;-webkit-overflow-scrolling:touch}
+/* Sigma window detail table (minimal low-text v4) */
+.sgTblHead{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap}
+.sgHeadL{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.sgHeadL h3{margin:0}
+.sgTblMeta{font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
+.sgHeadR{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sgQuickStats{display:inline-flex;align-items:center;gap:14px;font-size:12.5px;color:var(--sub);font-variant-numeric:tabular-nums}
+.sgQuickStats b{color:var(--ink);font-weight:700;margin-left:3px}
+.sgQuickStats b.down{color:var(--blue)}
+.sgQuickStats b.up{color:var(--red)}
+.sgModeBtn{font:inherit;font-size:11.5px;font-weight:550;color:var(--sub);background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:3.5px 11px;cursor:pointer;transition:border-color .15s ease,color .15s ease,background .15s ease;white-space:nowrap}
+.sgModeBtn:hover{color:var(--ink);border-color:var(--blue)}
+.sgModeBtn[aria-pressed=true]{color:var(--blue);border-color:rgba(0,113,227,.36);background:rgba(0,113,227,.07)}
+:root[data-theme=dark] .sgModeBtn[aria-pressed=true]{color:#6eb6ff;border-color:rgba(110,182,255,.4);background:rgba(64,156,255,.14)}
+.sgErrPill{font-size:11px;font-weight:650;color:var(--red);background:rgba(215,0,21,.10);border:1px solid rgba(215,0,21,.22);border-radius:999px;padding:2px 8px;white-space:nowrap}
+.sgWrap{margin-top:12px;overflow:auto;-webkit-overflow-scrolling:touch}
 table.sgTbl{width:100%;font-size:12.5px;border-collapse:collapse;font-variant-numeric:tabular-nums}
-table.sgTbl th,table.sgTbl td{padding:11px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
+table.sgTbl th,table.sgTbl td{padding:10px 12px;border-bottom:1px solid var(--line2);vertical-align:middle}
 table.sgTbl th:first-child,table.sgTbl td:first-child{padding-left:10px}
-table.sgTbl th:last-child,table.sgTbl td:last-child{padding-right:4px}
-table.sgTbl thead th{position:sticky;top:0;z-index:2;background:var(--card);color:var(--sub);font-size:11px;font-weight:500;letter-spacing:.01em;white-space:nowrap;border-bottom:1px solid var(--line);vertical-align:bottom;padding-top:12px;padding-bottom:9px}
+table.sgTbl th:last-child,table.sgTbl td:last-child{padding-right:10px}
+table.sgTbl thead th{background:var(--card);color:var(--sub);font-size:11px;font-weight:500;white-space:nowrap;border-bottom:1px solid var(--line);vertical-align:bottom;padding-top:8px;padding-bottom:8px}
 table.sgTbl th.num,table.sgTbl td.num{text-align:right}
 table.sgTbl tbody tr{transition:background .12s ease}
-table.sgTbl tbody tr:hover td{background:rgba(0,113,227,.035)}
-:root[data-theme=dark] table.sgTbl tbody tr:hover td{background:rgba(255,255,255,.035)}
+table.sgTbl tbody tr:hover td{background:rgba(0,113,227,.038)}
+:root[data-theme=dark] table.sgTbl tbody tr:hover td{background:rgba(255,255,255,.038)}
 table.sgTbl tbody tr.best td:first-child{box-shadow:inset 3px 0 0 var(--blue)}
 table.sgTbl tbody tr:last-child td{border-bottom:1px solid var(--line)}
-table.sgTbl tfoot td{background:transparent;border-bottom:0;font-weight:650;color:var(--ink);padding:12px 12px}
+table.sgTbl tfoot td{background:transparent;border-bottom:0;font-weight:650;color:var(--ink);padding:11px 12px}
 table.sgTbl tfoot td:first-child{padding-left:10px}
-table.sgTbl tfoot td:last-child{padding-right:4px}
+table.sgTbl tfoot td:last-child{padding-right:10px}
 table.sgTbl td.bkt,table.sgTbl th.bkt{position:sticky;left:0;z-index:1;background:var(--card)}
-table.sgTbl thead th.bkt{z-index:3}
 .bktTxt{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
 .sgTbl tbody tr.best .bktTxt{color:var(--blue)}
 :root[data-theme=dark] .sgTbl tbody tr.best .bktTxt{color:#6eb6ff}
-.sgShare{display:inline-flex;align-items:center;justify-content:flex-end;gap:9px;min-width:96px}
-.sgBar{width:46px;height:3px;border-radius:999px;background:var(--line2);overflow:hidden;flex:none}
+.sgShare{display:inline-flex;align-items:center;justify-content:flex-end;gap:10px}
+.sgBar{width:54px;height:4px;border-radius:999px;background:var(--line2);overflow:hidden;flex:none}
 .sgBar i{display:block;height:100%;min-width:2px;border-radius:999px;background:var(--teal);opacity:.82}
 .sgMu{font-size:13px;font-weight:650;color:var(--ink)}
-.sgBase{color:var(--sub);font-weight:400}
-.sgStd{color:var(--sub)}
+.sgBase,.sgStd{color:var(--sub);font-weight:400}
 .sgDelta{display:inline-flex;align-items:center;justify-content:flex-end;gap:3px;font-size:12px;font-weight:600;white-space:nowrap;padding:2px 8px;border-radius:999px;line-height:1.45;min-width:66px}
 .sgDelta em{font-style:normal;font-size:8px;opacity:.85}
-.sgDelta.down{color:var(--blue);background:transparent}
+.sgDelta.down{color:var(--blue)}
 .sgDelta.down.hi{color:var(--blue);background:rgba(0,113,227,.11)}
-.sgDelta.up{color:var(--red);background:transparent}
+.sgDelta.up{color:var(--red)}
 .sgDelta.up.hi{color:var(--red);background:rgba(215,0,21,.10)}
-.sgDelta.flat{color:var(--sub);font-weight:500;background:transparent}
+.sgDelta.flat{color:var(--sub);font-weight:500}
 :root[data-theme=dark] .sgDelta.down{color:#6eb6ff}
 :root[data-theme=dark] .sgDelta.down.hi{color:#8cc8ff;background:rgba(64,156,255,.18)}
 :root[data-theme=dark] .sgDelta.up{color:#ff6961}
 :root[data-theme=dark] .sgDelta.up.hi{color:#ff8a84;background:rgba(255,69,58,.18)}
-.sgAxisHead{display:flex;justify-content:space-between;font-size:9.5px;font-weight:400;color:var(--sub2);width:148px;margin:3px 0 0 auto;letter-spacing:0}
-.sgRng{display:grid;gap:2px;min-width:148px;justify-items:end}
-.sgRngSvg{display:block;width:148px;height:14px;overflow:visible}
-.sgRngTxt{font-size:10.5px;color:var(--sub);line-height:1.25;white-space:nowrap}
-.sgFootNote{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:8px;padding-top:2px;font-size:11px;color:var(--sub);align-items:center}
-.sgFootNote span{display:inline-flex;align-items:center;gap:5px}
-.sgFootNote i.markBase{display:inline-block;width:2px;height:10px;border-radius:1px;border-left:1.5px dashed var(--sub)}
-@media (max-width:520px){
-  table.sgTbl th,table.sgTbl td{padding:9px 8px}
-  .sgKpi .sv{font-size:18px}
+.sgRngCol{width:240px}
+.sgAxisHead{display:flex;justify-content:space-between;font-size:9.5px;font-weight:400;color:var(--sub2);width:220px;margin:2px 0 0 auto}
+.sgRng{display:grid;gap:2px;justify-items:end}
+.sgRngSvg{display:block;width:220px;height:16px;overflow:visible}
+.sgRngTxt{font-size:10.5px;color:var(--sub);line-height:1.2;white-space:nowrap}
+table.sgTbl.full .sgRngCol{width:158px}
+table.sgTbl.full .sgAxisHead,table.sgTbl.full .sgRngSvg{width:146px}
+.sgFootNote{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:11px;color:var(--sub);align-items:center}
+.sgFootNote span{display:inline-flex;align-items:center;gap:4px}
+.sgFootNote i.markBase{display:inline-block;width:0;height:10px;border-left:1.5px dashed var(--sub)}
+.sgFootNote .tail{margin-left:auto;color:var(--sub2)}
+@media (max-width:700px){
+  .sgRngCol{width:auto}
+  .sgAxisHead,.sgRngSvg{width:118px}
+  .sgBar{width:32px}
+  .sgFootNote .tail{margin-left:0}
+}
+@media (max-width:560px){
+  table.sgTbl th,table.sgTbl td{padding:9px 6px}
   .sgBar{display:none}
-  .sgShare{min-width:auto}
-  .sgRng,.sgAxisHead{min-width:120px;width:120px}
-  .sgRngSvg{width:120px}
+  .sgAxisHead,.sgRngSvg{width:88px}
+  .sgRngCol{width:94px}
 }
 /* IB Network panel */
 .ibStatPill{display:inline-flex;align-items:center;gap:5px;padding:2.5px 9px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.4;white-space:nowrap;border:1px solid transparent}
@@ -1098,11 +1099,15 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
     </div>
     <div class="card" id="sigmaTblCard">
       <div class="sgTblHead">
-        <h3>最新窗口明细 <em>按 σ 桶 · 误差带按 μ ± 1 std</em></h3>
-        <div class="sgTblMeta" id="sigmaTblMeta"></div>
+        <div class="sgHeadL">
+          <h3>最新窗口明细</h3>
+          <span class="sgTblMeta" id="sigmaTblMeta"></span>
+        </div>
+        <div class="sgHeadR">
+          <div class="sgQuickStats" id="sigmaSumStrip"></div>
+          <button type="button" class="sgModeBtn" id="sigmaFullBtn" aria-pressed="false">完整数值</button>
+        </div>
       </div>
-      <div class="sgSumStrip" id="sigmaSumStrip"></div>
-      <div class="sgScrollHint">左右滑动查看全部列</div>
       <div class="tblwrap sgWrap"><table class="sgTbl" id="sigmaTable"></table></div>
       <div class="sgFootNote" id="sigmaFootNote"></div>
     </div>
@@ -2322,7 +2327,7 @@ function render(){
     (()=>{
       const bk=last.buckets, totN=last.samples||bk.reduce((a,b)=>a+b.n,0);
       const maxPct=Math.max(1e-6,...bk.map(b=>100*b.n/totN));
-      const maxHi=Math.max(1e-6,...bk.map(b=>Math.max(b.mu+b.std,showDelta?baseline.buckets[bk.indexOf(b)].mu:0)));
+      const maxHi=Math.max(1e-6,...bk.map((b,i)=>Math.max(b.mu+b.std,showDelta?baseline.buckets[i].mu:0)));
       const rels=showDelta?bk.map((_,i)=>relOf(relative.length-1,i)):[];
       const maxAbsRel=showDelta?Math.max(0.5,...rels.filter(Number.isFinite).map(v=>Math.abs(v))):1;
       const validRels=rels.map((v,i)=>({v,i})).filter(o=>Number.isFinite(o.v));
@@ -2334,27 +2339,29 @@ function render(){
       const fmtRel=v=>{if(!Number.isFinite(v))return '—';const abs=Math.abs(v);if(abs<0.005)return '0.00%';return (v>0?'+':'−')+abs.toFixed(2)+'%'};
       const clsRel=v=>{if(!Number.isFinite(v)||Math.abs(v)<0.05)return 'flat';return v<0?'down':'up'};
       const glyphRel=v=>{const c=clsRel(v);return c==='down'?'<em>▼</em>':(c==='up'?'<em>▲</em>':'')};
-      const metaEl=$('#sigmaTblMeta'), sumEl=$('#sigmaSumStrip'), footNoteEl=$('#sigmaFootNote');
-      if(metaEl)metaEl.textContent=`step ${fmtInt(last.step)} 窗口${last.window?`（${fmtInt(last.window)} 步）`:''} · ${showDelta?`对比 ${source} 基线`:'暂无相对基线'}`;
+      const full=!!window.__sgFullMode;
+      const metaEl=$('#sigmaTblMeta'), sumEl=$('#sigmaSumStrip'), footNoteEl=$('#sigmaFootNote'), tblEl=$('#sigmaTable');
+      if(metaEl)metaEl.textContent=`step ${fmtInt(last.step)}${showDelta?` · vs ${source}`:''}`;
       if(sumEl)sumEl.innerHTML=[
-        `<div class="sgKpi"><span class="sl">总样本数</span><span class="sv">${fmtInt(totN)}</span><span class="sf">10 个 σ 桶汇总</span></div>`,
-        `<div class="sgKpi"><span class="sl">加权均值 μ</span><span class="sv">${wMu!=null?wMu.toFixed(4):'—'}</span><span class="sf">${wBase!=null?`基线 ${wBase.toFixed(4)}`:'当前窗口样本加权'}</span></div>`,
-        `<div class="sgKpi"><span class="sl">加权相对变化</span><span class="sv ${clsRel(wRel)}">${wRel!=null?fmtRel(wRel):'—'}</span><span class="sf">${bestObj&&bestObj.v<0?`降幅最大 ${bk[bestObj.i].lo.toFixed(1)}–${bk[bestObj.i].hi.toFixed(1)}（${fmtRel(bestObj.v)}）`:'按各桶样本数加权'}</span></div>`,
-        `<div class="sgKpi"><span class="sl">非有限样本</span><span class="sv ${last.nonfinite===0?'ok':'up'}">${fmtInt(last.nonfinite)}</span><span class="sf">${last.nonfinite===0?'100% 有限值':'存在异常值需排查'}</span></div>`
+        `<span>样本<b>${fmtInt(totN)}</b></span>`,
+        wMu!=null?`<span>μ<b>${wMu.toFixed(4)}</b></span>`:'',
+        wRel!=null?`<b class="${clsRel(wRel)}">${fmtRel(wRel)}</b>`:'',
+        last.nonfinite>0?`<span class="sgErrPill">非有限 ${fmtInt(last.nonfinite)}</span>`:''
       ].join('');
+      const svgW=full?146:220;
       const rngSvg=(b,bMu)=>{
         const lo=Math.max(0,b.mu-b.std), hi=b.mu+b.std;
-        const px=v=>(5+Math.max(0,Math.min(1,v/maxHi))*138).toFixed(1);
+        const px=v=>(5+Math.max(0,Math.min(1,v/maxHi))*(svgW-10)).toFixed(1);
         const x1=px(lo), x2=px(hi), xm=px(b.mu);
         const col=cssVar('--blue'), trk=cssVar('--line'), card=cssVar('--card'), sub=cssVar('--sub');
-        const baseTick=(bMu!=null&&Number.isFinite(bMu))?`<line x1="${px(bMu)}" x2="${px(bMu)}" y1="2" y2="12" stroke="${sub}" stroke-width="1.2" stroke-dasharray="2 1.5" opacity=".75"/>`:'';
-        return `<svg class="sgRngSvg" viewBox="0 0 148 14" aria-hidden="true">`+
-          `<line x1="5" x2="143" y1="7" y2="7" stroke="${trk}" stroke-width="1"/>`+
-          `<line x1="${x1}" x2="${x2}" y1="7" y2="7" stroke="${col}" stroke-width="2.4" stroke-opacity=".30" stroke-linecap="round"/>`+
-          `<line x1="${x1}" x2="${x1}" y1="4" y2="10" stroke="${col}" stroke-width="1.1" stroke-opacity=".6"/>`+
-          `<line x1="${x2}" x2="${x2}" y1="4" y2="10" stroke="${col}" stroke-width="1.1" stroke-opacity=".6"/>`+
+        const baseTick=(bMu!=null&&Number.isFinite(bMu))?`<line x1="${px(bMu)}" x2="${px(bMu)}" y1="2.5" y2="13.5" stroke="${sub}" stroke-width="1.3" stroke-dasharray="2 1.5" opacity=".78"/>`:'';
+        return `<svg class="sgRngSvg" viewBox="0 0 ${svgW} 16" aria-hidden="true">`+
+          `<line x1="5" x2="${svgW-5}" y1="8" y2="8" stroke="${trk}" stroke-width="1"/>`+
+          `<line x1="${x1}" x2="${x2}" y1="8" y2="8" stroke="${col}" stroke-width="3" stroke-opacity=".30" stroke-linecap="round"/>`+
+          `<line x1="${x1}" x2="${x1}" y1="4.5" y2="11.5" stroke="${col}" stroke-width="1.2" stroke-opacity=".65"/>`+
+          `<line x1="${x2}" x2="${x2}" y1="4.5" y2="11.5" stroke="${col}" stroke-width="1.2" stroke-opacity=".65"/>`+
           baseTick+
-          `<circle cx="${xm}" cy="7" r="3" fill="${col}" stroke="${card}" stroke-width="1.2"/>`+
+          `<circle cx="${xm}" cy="8" r="3.4" fill="${col}" stroke="${card}" stroke-width="1.3"/>`+
           `</svg>`;
       };
       const rows=bk.map((b,i)=>{
@@ -2364,35 +2371,42 @@ function render(){
         const isBest=showDelta&&Number.isFinite(r)&&r<0&&Math.abs(r-bestRel)<1e-6;
         const isHi=rc!=='flat'&&Math.abs(r)>=Math.max(2.5,maxAbsRel*0.55);
         const lo=b.mu-b.std, hi=b.mu+b.std;
-        return `<tr class="${isBest?'best':''}">`+
+        const tip=`σ ${b.lo.toFixed(1)}–${b.hi.toFixed(1)} · 样本 ${fmtInt(b.n)} (${pct.toFixed(1)}%) · μ ${b.mu.toFixed(4)}${bMu!=null?` · 基线 ${bMu.toFixed(4)}`:''} · std ${b.std.toFixed(4)} · 区间 ${lo.toFixed(4)}–${hi.toFixed(4)}`;
+        return `<tr class="${isBest?'best':''}" title="${esc(tip)}">`+
           `<td class="bkt"><span class="bktTxt">${b.lo.toFixed(1)}–${b.hi.toFixed(1)}</span></td>`+
-          `<td class="num">${fmtInt(b.n)}</td>`+
+          (full?`<td class="num">${fmtInt(b.n)}</td>`:'')+
           `<td class="num"><div class="sgShare"><span class="sgBar"><i style="width:${barW.toFixed(1)}%"></i></span><span>${pct.toFixed(1)}%</span></div></td>`+
           `<td class="num"><span class="sgMu">${b.mu.toFixed(4)}</span></td>`+
-          (showDelta?`<td class="num"><span class="sgBase">${bMu.toFixed(4)}</span></td><td class="num"><span class="sgDelta ${rc}${isHi?' hi':''}">${glyphRel(r)}${fmtRel(r)}</span></td>`:'')+
-          `<td class="num"><span class="sgStd">${b.std.toFixed(4)}</span></td>`+
-          `<td class="num"><div class="sgRng" title="μ − 1 std = ${lo.toFixed(4)}，μ = ${b.mu.toFixed(4)}，μ + 1 std = ${hi.toFixed(4)}${bMu!=null?`，基线 μ = ${bMu.toFixed(4)}`:''}">${rngSvg(b,bMu)}<span class="sgRngTxt">${lo.toFixed(4)} – ${hi.toFixed(4)}</span></div></td>`+
+          (full&&showDelta?`<td class="num"><span class="sgBase">${bMu.toFixed(4)}</span></td>`:'')+
+          (showDelta?`<td class="num"><span class="sgDelta ${rc}${isHi?' hi':''}">${glyphRel(r)}${fmtRel(r)}</span></td>`:'')+
+          (full?`<td class="num"><span class="sgStd">${b.std.toFixed(4)}</span></td>`:'')+
+          `<td class="num sgRngCol"><div class="sgRng">${rngSvg(b,bMu)}${full?`<span class="sgRngTxt">${lo.toFixed(4)} – ${hi.toFixed(4)}</span>`:''}</div></td>`+
           `</tr>`;
       }).join('');
       const foot=`<tfoot><tr>`+
-        `<td class="bkt">加权汇总</td>`+
-        `<td class="num">${fmtInt(totN)}</td>`+
-        `<td class="num">100.0%</td>`+
+        `<td class="bkt">汇总</td>`+
+        (full?`<td class="num">${fmtInt(totN)}</td>`:'')+
+        `<td class="num">100%</td>`+
         `<td class="num"><span class="sgMu">${wMu!=null?wMu.toFixed(4):'—'}</span></td>`+
-        (showDelta?`<td class="num"><span class="sgBase">${wBase!=null?wBase.toFixed(4):'—'}</span></td><td class="num"><span class="sgDelta ${clsRel(wRel)}">${glyphRel(wRel)}${fmtRel(wRel)}</span></td>`:'')+
-        `<td class="num sgStd">—</td>`+
-        `<td class="num sgStd" style="font-weight:500">同轴 0–${maxHi.toFixed(2)}</td>`+
+        (full&&showDelta?`<td class="num"><span class="sgBase">${wBase!=null?wBase.toFixed(4):'—'}</span></td>`:'')+
+        (showDelta?`<td class="num"><span class="sgDelta ${clsRel(wRel)}">${glyphRel(wRel)}${fmtRel(wRel)}</span></td>`:'')+
+        (full?`<td class="num sgStd">—</td>`:'')+
+        `<td class="num sgStd" style="font-weight:400;font-size:11px">同轴 0–${maxHi.toFixed(2)}</td>`+
         `</tr></tfoot>`;
-      $('#sigmaTable').innerHTML=`<thead><tr>`+
-        `<th class="bkt">σ 桶</th>`+
-        `<th class="num">样本数</th>`+
-        `<th class="num">占比</th>`+
-        `<th class="num">loss 均值 μ</th>`+
-        (showDelta?`<th class="num">${esc(source)} 基线 μ</th><th class="num">相对变化</th>`:'')+
-        `<th class="num">标准差 std</th>`+
-        `<th class="num">μ ± 1 std 分布<div class="sgAxisHead"><span>0</span><span>${(maxHi/2).toFixed(2)}</span><span>${maxHi.toFixed(2)}</span></div></th>`+
-        `</tr></thead><tbody>${rows}</tbody>${foot}`;
-      if(footNoteEl)footNoteEl.innerHTML=`<span><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--blue)"></i>蓝色 ▼ 低于基线（改善）</span><span><i style="display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--red)"></i>红色 ▲ 高于基线</span>${showDelta?`<span><i class="markBase"></i>虚线 = ${esc(source)} 基线 μ</span>`:''}<span><em style="font-style:normal;color:var(--sub2)">误差带 = μ ± 1 std，10 行共用同一刻度</em></span>`;
+      if(tblEl){
+        tblEl.className='sgTbl'+(full?' full':'');
+        tblEl.innerHTML=`<thead><tr>`+
+          `<th class="bkt">σ 桶</th>`+
+          (full?`<th class="num">样本</th>`:'')+
+          `<th class="num">占比</th>`+
+          `<th class="num">均值 μ</th>`+
+          (full&&showDelta?`<th class="num">基线 μ</th>`:'')+
+          (showDelta?`<th class="num">较基线</th>`:'')+
+          (full?`<th class="num">std</th>`:'')+
+          `<th class="num sgRngCol">μ ± std<div class="sgAxisHead"><span>0</span><span>${(maxHi/2).toFixed(2)}</span><span>${maxHi.toFixed(2)}</span></div></th>`+
+          `</tr></thead><tbody>${rows}</tbody>${foot}`;
+      }
+      if(footNoteEl)footNoteEl.innerHTML=`<span><span style="color:var(--blue)">▼</span> 改善</span><span><span style="color:var(--red)">▲</span> 上升</span>${showDelta?`<span><i class="markBase"></i> 基线</span>`:''}<span class="tail">${full?'已展开全部原始列':'悬停行看样本数与基线数值'}</span>`;
     })();
   }else{
     $('#sigmaMeta').textContent='暂无完整 Sigma 诊断数据';
@@ -2403,6 +2417,9 @@ function render(){
   }
 
   }
+  window.__sgFullMode=window.__sgFullMode||false;
+  const _sgBtn=$('#sigmaFullBtn');
+  if(_sgBtn&&!_sgBtn.dataset.bound){_sgBtn.dataset.bound='1';_sgBtn.addEventListener('click',()=>{window.__sgFullMode=!window.__sgFullMode;_sgBtn.setAttribute('aria-pressed',String(window.__sgFullMode));_sgBtn.textContent=window.__sgFullMode?'精简视图':'完整数值';renderSigma()});}
   renderSigma();
 
   /* ---- 数据管道 ---- */
