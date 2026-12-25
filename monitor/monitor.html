@@ -762,6 +762,15 @@ table.sgTbl.full .sgAxisHead,table.sgTbl.full .sgRngSvg{width:146px}
   .sgRngCol{width:94px}
 }
 /* IB Network panel */
+ .shrinkNotice:not([hidden]){display:flex;gap:12px;align-items:flex-start;margin:12px 0 16px;padding:15px 18px;background:#fff3e2;border:1px solid #ffb965;border-inline-start:5px solid #e35a08;border-radius:14px;color:#843006;overflow-wrap:anywhere;font-size:14px;line-height:1.55}
+.shrinkNotice strong{display:block;font-size:17px;line-height:1.4;font-variant-numeric:tabular-nums}
+.shrinkNotice .shrinkIcon{font-size:23px;line-height:1.2}
+.shrinkNotice small{font-size:13px;display:block;margin-top:4px}
+:root[data-theme=dark] .shrinkNotice{background:#3f260f;border-color:#cd772a;border-inline-start-color:#ff9639;color:#ffdaad}
+@media(max-width:640px){.shrinkNotice:not([hidden]){gap:8px;padding:12px}.shrinkNotice strong{font-size:15px}.shrinkNotice .shrinkIcon{font-size:19px}}
+#ibGuard .igLine{font-size:13px;line-height:1.7;margin-top:5px;color:var(--sub);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#ibGuard summary{cursor:pointer;color:var(--blue)}
+#ibGuard h3{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .ibStatPill{display:inline-flex;align-items:center;gap:5px;padding:2.5px 9px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.4;white-space:nowrap;border:1px solid transparent}
 .ibStatPill i{width:6px;height:6px;border-radius:50%;flex:none}
 .ibStatPill.ok{color:var(--green);background:rgba(52,199,89,.10);border-color:rgba(52,199,89,.24)}
@@ -995,6 +1004,7 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
     </div>
   </div>
 
+<div class="shrinkNotice" id="shrinkTop" role="alert" hidden></div>
 <div id="alertBox" hidden role="alert"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.8a2 2 0 0 1 3.4 0l8 14A2 2 0 0 1 20 21H4a2 2 0 0 1-1.7-3.2zM12 9v4m0 4h.01"/></svg><div><strong id="alertTitle"></strong><span id="alertDetail"></span></div></div>
   <div class="sync" id="syncBar" role="status" aria-live="polite">
     <span class="sdot"></span>
@@ -1266,7 +1276,9 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
       <span class="n" id="ibMeta" style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end">加载中…</span>
     </div>
     <div class="ibKpis" id="ibKpis"></div>
+    <div class="shrinkNotice" id="shrinkIB" hidden></div>
     <div id="ibHealthBar"></div>
+    <div class="card" style="margin-top:12px" id="ibGuard" aria-live="polite">启动与恢复 · 正在读取状态</div>
     <div class="card" id="ibEventsCard" style="margin-top:12px" hidden>
       <h3>IB 异常与事件记录 <em>掉线 / 降速 / 新增错误或丢弃 / 换卡与节点重映射</em><span class="tail" id="ibEvMeta"></span></h3>
       <div class="ibEvWrap"><table class="ibEvTbl" id="ibEvTable"></table></div>
@@ -4645,7 +4657,74 @@ function renderIB(){
     ibDrawHistory(document.getElementById('ibHist_'+openNode.host_id),openNode,ibChartDir);
   }
 }
+const guardPhases={check:'检查 IB 端口',launch:'正在启动',running:'训练进程已启动',drain:'等待旧进程退出',halt:'已停止自动启动',done:'训练进程正常退出'};
+const guardReasons={startup:'首次检查',recheck:'重新检查链路',admitted:'名单已确认',workers:'已拉起进程',manual:'收到停止信号',lost_supervisor:'节点心跳缺失',barrier:'节点确认超时',no_probe:'无法读取 IB 端口',too_few:'健康节点低于下限',no_master:'无法选出可达的主节点',checkpoint:'检查点不满足恢复条件',shards:'分片不匹配，未允许降级',non_ib:'其他错误或缺少 IB 故障证据',complete:'已完成',mixed_exit:'退出状态不一致',drain_timeout:'无法确认旧进程全部退出',ib_fault:'发现 IB 故障',retry_limit:'重试次数已用完'};
+function showNodeLoss(g,stale){
+  const active=g.managed&&g.active?.length?g.active.length*8:0;
+  const actual=g.world||active;
+  const targets=[[g.total*8,'分配规模'],[g.previous_world,'上一会话'],[g.state_shards||g.plan?.shards,'检查点分片']];
+  const base=targets.find(([n])=>Number.isInteger(n)&&n>actual&&n%8===0);
+  const warn=actual>0&&actual%8===0&&base;
+  for(const id of ['shrinkTop','shrinkIB']){
+    const el=document.getElementById(id);
+    if(!warn){el.hidden=true;el.replaceChildren();continue}
+    const [prior,source]=base;
+    const title=(stale?'上次记录 · ':'')+(g.world?'缩容启动':'计划缩容')+'　'+prior/8+' → '+actual/8+' 台 · '+prior+' → '+actual+' 卡';
+    const info=[g.job,'相比'+source+'减少 '+(prior-actual)/8+' 台'];
+    if(g.managed&&g.excluded?.length&&active===actual&&['launch','running','done'].includes(g.phase))info.push('排除原节点 '+g.excluded.join('、'));
+    const step=g.state_step||g.plan?.step;
+    if(step)info.push('step '+step);
+    if(g.restore==='weights')info.push('已按纯权重恢复，优化器和 EMA 已重置');
+    else if(g.restore==='state')info.push('已恢复完整训练状态');
+    else if(g.restore==='fallback'||g.plan?.weights_only)info.push('卡数与分片数不匹配，存在优化器和 EMA 重置风险');
+    else info.push('恢复结果待确认');
+    const message=info.join(' · ');
+    const text=title+' '+message;
+    if(el.hidden||el.dataset.notice!==text){
+      el.innerHTML='<span class="shrinkIcon" aria-hidden="true">⚠️</span><div><strong>'+esc(title)+'</strong><small>'+esc(message)+'</small></div>';
+      el.dataset.notice=text;
+      el.hidden=false;
+    }
+  }
+}
+function renderGuard(g){
+  const box=document.getElementById('ibGuard');
+  const stamp=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
+  const now=Date.now()/1000;
+  const stale=now-g.observed>180 || (g.managed&&!['done','halt'].includes(g.phase)&&now-g.time>180);
+  showNodeLoss(g,stale);
+  const status=g.managed?(guardPhases[g.phase]||'待确认'):'普通启动 · 未接入自动重启';
+  const fail=g.phase==='halt', warn=g.phase==='drain'||g.phase==='check'||g.restore==='weights'||g.restore==='fallback';
+  const lines=[];
+  const note=s=>lines.push('<div class="igLine">'+esc(s)+'</div>');
+  const live=g.at&&now-g.at<90&&g.moving&&(!g.managed||g.phase==='running')&&!stale;
+  note([g.job,g.world?g.world+' 卡':'等待进程组',g.step?(live?'最近连续出步 ':'最后记录 ')+'step '+g.step+' · '+stamp(g.at):'等待首步','采集 '+stamp(g.observed)+' 北京时间'].join(' · '));
+  if(g.managed){
+    note('原节点心跳 '+g.seen+'/'+g.total+' · '+(g.phase==='check'?'等待稳定 '+g.wait+' 秒':'本次名单 '+g.active.length+' 台')+' · 最少 '+g.minimum+' 台 · 已重启 '+Math.max(0,g.attempt-1)+'/'+g.limit+' 次');
+    if(g.excluded.length)note((g.phase==='check'?'待复检 ':g.phase==='drain'?'链路异常 ':'未通过 ')+g.excluded.map(i=>'节点 '+i+' '+(g.errors[i]||[]).join(' ')).join('，'));
+    if(g.active.length && g.active.some((n,i)=>n!==i))note('新节点编号 → 原节点编号　'+g.active.map((n,i)=>i+'→'+n).join('  '));
+    if(g.plan)note('最近检查 step '+g.plan.step+' · 优化器 '+g.plan.shards+' 份分片'+(g.plan.weights_only?' · 卡数变化，存在重置风险':''));
+    if(g.history.length)lines.push('<details class="igLine"><summary>查看检查与重启记录</summary>'+g.history.slice().reverse().map(h=>'<div>'+esc(stamp(h.time)+'　'+guardPhases[h.phase]+' · '+guardReasons[h.reason]+(h.excluded.length?' · 原节点 '+h.excluded.join('、'):''))+'</div>').join('')+'</details>');
+  }
+  const restore={weights:'已降级为纯权重恢复，优化器和 EMA 已重置',state:'已恢复完整训练状态',fallback:'完整状态恢复失败，等待纯权重恢复结果'};
+  if(restore[g.restore])note(restore[g.restore]);
+  if(stale)note('采集或守护心跳已过期，以下为上次记录');
+  box.innerHTML='<h3>启动与恢复 <span class="ibStatPill '+(fail?'bad':stale||warn?'warn':g.managed?'ok':'muted')+'"><i></i>'+esc(stale?'数据过期':status)+'</span></h3>'+ (g.managed?'<strong>'+esc(guardReasons[g.reason]||'')+'</strong>':'')+lines.join('');
+}
+async function loadGuard(){
+  try{
+    const r=await fetch('data/ib_guard.json?_='+Date.now(),{cache:'no-store'});
+    if(!r.ok)throw Error();
+    renderGuard(await r.json());
+  }catch(e){for(const id of ['shrinkTop','shrinkIB']){
+      const el=document.getElementById(id);
+      if(!el.hidden&&el.dataset.notice){el.querySelector('strong').prepend('采集失败 · 上次记录 · ');el.dataset.notice=''}
+    }
+    document.getElementById('ibGuard').textContent='启动与恢复 · 当前无可用采集数据'}
+}
+
 async function loadIB(){
+  loadGuard();
   if(ibLoading)return;
   ibLoading=true;
   try{

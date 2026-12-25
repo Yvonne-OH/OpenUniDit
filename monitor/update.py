@@ -957,6 +957,8 @@ def running_job(jobname):
         return None
     sys.path.insert(0, os.path.dirname(AIHC_SCRIPT))
     from aihc import Client
+    from ib_guard_status import platform_name
+    jobname = platform_name(jobname)
     c = Client(AIHC_CRED)
     found = [j for j in c.find(jobname) if j.get("name") == jobname and j.get("status") == "Running"]
     if len(found) != 1:
@@ -974,6 +976,10 @@ def probe_hosts(jobname, expected, job, hist):
         pod = p["objectMeta"]["name"]
         m = re.search(r"-(master|worker)-(\d+)$", pod)
         idx = 0 if (m and m.group(1) == "master") else (1 + int(m.group(2)) if m else -1)
+        if job.get("guard_nodes"):
+            if idx not in job["guard_nodes"]:
+                continue
+            idx = job["guard_nodes"].index(idx)
         rows.append((idx, pod, p.get("nodeName")))
     rows.sort()
     opener = build_opener(ProxyHandler({}))
@@ -1421,6 +1427,12 @@ def main():
     started = now
     jdir = discover_job()
     jm = job_meta(jdir)
+    try:
+        from ib_guard_status import publish, attempt_nodes
+        publish(jdir, DATA_DIR)
+        jm["guard_nodes"] = attempt_nodes(jdir)
+    except Exception as err:
+        print("IB guard status unavailable", type(err).__name__)
     key = session_key(jdir, jm)
     observed = time.time()
     records = {"sigma": []}
@@ -1440,6 +1452,8 @@ def main():
         job = running_job(jm["name"])
     except Exception as e:
         print("AIHC unavailable:",type(e).__name__)
+    if job and jm.get("guard_nodes"):
+        job = dict(job, guard_nodes=jm["guard_nodes"])
     job_id = job["jobId"] if job else None
     cluster["probe"] = None
     if job:
