@@ -4411,7 +4411,7 @@ function paintLive(){
 }
 
 /* ---- IB 网络面板 ---- */
-let IB_DATA=null, ibFilter='all', ibSort='node', ibExpanded=new Set(), ibChartDir='rx', ibLoading=false;
+let IB_DATA=null, IB_HIST=null, ibHistAt=0, ibHistLoading=false, ibFilter='all', ibSort='node', ibExpanded=new Set(), ibChartDir='rx', ibLoading=false, ibRetryN=0, ibRetryTimer=null;
 const IB_PORT_COLORS=['#0071e3','#0e7fa8','#34c759','#ff9500','#af52de','#ff2d55','#5856d6','#a2845e'];
 const IB_PORT_COLORS_DARK=['#409cff','#64d2ff','#30d158','#ff9f0a','#bf5af2','#ff375f','#5e5ce6','#ac8e68'];
 function ibPortColor(i){const dark=document.documentElement.dataset.theme==='dark';return (dark?IB_PORT_COLORS_DARK:IB_PORT_COLORS)[i%8]}
@@ -4927,7 +4927,18 @@ function renderIB(){
     b.addEventListener('click',()=>{ibChartDir=b.dataset.dir;renderIB()});
   });
   if(openNode){
-    ibDrawHistory(document.getElementById('ibHist_'+openNode.host_id),openNode,ibChartDir);
+    const hEl=document.getElementById('ibHist_'+openNode.host_id);
+    const hasInline=(openNode.ports||[]).some(p=>Array.isArray(p.history)&&p.history.length);
+    const hasHistFlag=(openNode.ports||[]).some(p=>p.has_history);
+    if(hasInline||!hasHistFlag){
+      ibDrawHistory(hEl,openNode,ibChartDir);
+    }else if(IB_HIST&&IB_HIST.session_key===d.session_key&&IB_HIST.hosts){
+      const merged={...openNode,ports:(openNode.ports||[]).map(p=>({...p,history:IB_HIST.hosts[openNode.host_id]?.[p.key]||[]}))};
+      ibDrawHistory(hEl,merged,ibChartDir);
+    }else{
+      if(hEl)hEl.innerHTML='<div class="empty" style="padding:18px">正在加载本轮端口曲线…</div>';
+      loadIbHistory(d.session_key,d.generated_at);
+    }
   }
 }
 const guardPhases={check:'检查 IB 端口',launch:'正在启动',running:'训练进程已启动',drain:'等待旧进程退出',halt:'已停止自动启动',done:'训练进程正常退出'};
@@ -4996,21 +5007,70 @@ async function loadGuard(){
     document.getElementById('ibGuard').textContent='启动与恢复 · 当前无可用采集数据'}
 }
 
+async function loadIbHistory(expectKey,expectAt){
+  if(ibHistLoading)return;
+  if(IB_HIST&&IB_HIST.session_key===expectKey&&IB_HIST.generated_at===expectAt)return;
+  ibHistLoading=true;
+  const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+  const to=ctrl?setTimeout(()=>ctrl.abort(),20000):null;
+  try{
+    const f=(IB_DATA&&IB_DATA.history_file)||'data/ib_history.json';
+    const r=await fetch(f+'?_='+Date.now(),{cache:'no-store',signal:ctrl?ctrl.signal:undefined});
+    if(!r.ok)throw Error('HTTP '+r.status);
+    const h=await r.json();
+    if(IB_DATA&&h.session_key&&h.session_key!==IB_DATA.session_key)return;
+    IB_HIST=h;ibHistAt=h.generated_at||0;
+  }catch(e){
+    console.warn('ib_history load failed:',e);
+  }finally{
+    if(to)clearTimeout(to);
+    ibHistLoading=false;
+    if(IB_DATA&&ibFoldOpen&&ibExpanded.size)try{renderIB();}catch(err){console.error('renderIB err:',err);}
+  }
+}
 async function loadIB(){
   loadGuard();
   if(ibLoading)return;
   ibLoading=true;
+  clearTimeout(ibRetryTimer);ibRetryTimer=null;
+  if(!IB_DATA){
+    const m=$('#ibMeta');
+    if(m&&m.textContent.trim()==='加载中…')m.textContent='正在加载 IB 快照…';
+  }
+  const ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+  const to=ctrl?setTimeout(()=>ctrl.abort(),15000):null;
+  let next=null;
   try{
-    const r=await fetch('data/ib.json?_='+Date.now(),{cache:'no-store'});
+    const r=await fetch('data/ib.json?_='+Date.now(),{cache:'no-store',signal:ctrl?ctrl.signal:undefined});
     if(!r.ok)throw Error('HTTP '+r.status);
-    IB_DATA=await r.json();
-    renderIB();
+    next=await r.json();
   }catch(e){
+    const why=e?.name==='AbortError'?'请求超时':(e?.message||'网络错误');
+    console.warn('ib.json load failed:',why,e);
     if(!IB_DATA){
-      $('#ibMeta').textContent='IB 数据暂不可用';
-      $('#ibNodeList').innerHTML='<div class="empty">暂未获取到 IB 采集快照（等待后台首次采集完成）</div>';
+      ibRetryN++;
+      const waitS=[3,6,12,20][Math.min(ibRetryN-1,3)];
+      $('#ibMeta').textContent=`IB 加载重试中（${why}）`;
+      $('#ibNodeList').innerHTML=`<div class="empty">IB 快照加载失败（${esc(why)}），${waitS} 秒后自动重试…</div>`;
+      ibRetryTimer=setTimeout(()=>loadIB(),waitS*1000);
     }
-  }finally{ibLoading=false}
+    return;
+  }finally{
+    if(to)clearTimeout(to);
+    ibLoading=false;
+  }
+  if(next){
+    const prevKey=IB_DATA?.session_key;
+    IB_DATA=next;ibRetryN=0;
+    if(prevKey&&prevKey!==next.session_key){IB_HIST=null;ibHistAt=0;}
+    if(IB_HIST&&IB_HIST.session_key===next.session_key&&IB_HIST.generated_at!==next.generated_at&&ibFoldOpen&&ibExpanded.size){
+      loadIbHistory(next.session_key,next.generated_at);
+    }
+    try{renderIB();}catch(err){
+      console.error('renderIB failed:',err);
+      $('#ibMeta').textContent='IB 渲染异常';
+    }
+  }
 }
 $$('#ibFilterTabs button').forEach(b=>b.addEventListener('click',()=>{
   ibFilter=b.dataset.ibf;
@@ -5031,7 +5091,7 @@ async function load(){
       // A slow response may have started in the previous run.
       if(next.observed_at<=head.observed_at)return;
       resetSession();
-      IB_DATA=null;window.__ibEvOpen=new Set();ibExpanded.clear();renderIB();
+      IB_DATA=null;IB_HIST=null;ibHistAt=0;window.__ibEvOpen=new Set();ibExpanded.clear();renderIB();
       head=null;
     }
     if(!head||canAdvance(next))head=next;
@@ -5095,6 +5155,7 @@ function applyTheme(theme,manual){
   $$('#theme button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.theme===theme)));
   tip.style.display='none';
   redraw();
+  if(IB_DATA)try{renderIB();}catch(e){}
 }
 $$('#theme button').forEach(b=>b.onclick=()=>applyTheme(b.dataset.theme,true));
 systemTheme.addEventListener('change',e=>{if(!window.themeChoice)applyTheme(e.matches?'dark':'light')});

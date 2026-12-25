@@ -440,6 +440,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
     expected_rate = _expected_rate([r[3] for r in results if r[3]])
     guard_by_pod, guard_summary = _read_guard_heartbeats(jdir, now)
     stale_host_info = {}  # host_id -> last_ok_bjt for tagging frozen active events
+    pub_history = {}  # host_id -> port_key -> [[ts, rx, tx, rate, sid], ...]
 
     pub_nodes = []
     total_expected_ports = 0
@@ -579,6 +580,8 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 else:
                     last_valid = None
                 sess_hist = [pt for pt in (ps.get("history") or []) if pt and pt[0] >= sess_ts][-HISTORY_KEEP:]
+                if sess_hist:
+                    pub_history.setdefault(hid, {})[k] = sess_hist
                 node_ports.append({
                     "key": k, "dev": ps.get("device", k.split(":")[0]), "port": ps.get("port", "1"),
                     "state_id": None, "state": "Unknown",
@@ -589,7 +592,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                     "counters": None, "deltas": None, "baselines": None, "new_since_base": None,
                     "anomalies": [],
                     "last_valid": last_valid,
-                    "history": sess_hist,
+                    "has_history": bool(sess_hist),
                 })
             if not keys:
                 total_expected_ports += 8
@@ -848,6 +851,8 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 hist_err_ports += 1
 
             sess_hist = [pt for pt in hist if pt and pt[0] >= sess_ts][-HISTORY_KEEP:]
+            if sess_hist:
+                pub_history.setdefault(hid, {})[k] = sess_hist
             node_ports.append({
                 "key": k, "dev": rec["device"], "port": rec["port"],
                 "state_id": sid, "state": STATE_NAMES.get(sid, f"State{sid}"),
@@ -862,7 +867,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 "baselines": {f: 0 for f, _, _ in COUNTER_FIELDS},
                 "new_since_base": sess_counts,
                 "anomalies": list(active.keys()) + ([f + "_inc" for f, _, _ in COUNTER_FIELDS if deltas[f] > 0]),
-                "history": sess_hist,
+                "has_history": bool(sess_hist),
             })
 
         pub_nodes.append({
@@ -901,6 +906,7 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
     coverage_complete = (hosts_stale == 0 and ports_unknown == 0 and total_expected_ports > 0)
     out = {
         "version": 3,
+        "history_file": "data/ib_history.json",
         "session_key": skey,
         "session_start_ts": sess_ts,
         "session_start_bjt": sess["session_start_bjt"],
@@ -953,7 +959,25 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
     if leak:
         raise RuntimeError(f"Privacy guard blocked ib.json containing forbidden pattern: {leak.group(0)}")
 
+    hist_out = {
+        "version": 3,
+        "session_key": skey,
+        "session_start_ts": sess_ts,
+        "generated_at": round(now, 1),
+        "generated_bjt": fmt_bjt(now),
+        "hosts": pub_history,
+    }
+    hist_payload = json.dumps(hist_out, ensure_ascii=False, separators=(",", ":"))
+    hist_leak = IP_LEAK_RE.search(hist_payload)
+    if hist_leak:
+        raise RuntimeError(f"Privacy guard blocked ib_history.json containing forbidden pattern: {hist_leak.group(0)}")
+
     _save_json_atomic(state_path, state, mode=0o600)
+    hist_path = os.path.join(data_dir, "ib_history.json")
+    htmp = hist_path + ".tmp"
+    with open(htmp, "w", encoding="utf-8") as f:
+        f.write(hist_payload)
+    os.replace(htmp, hist_path)
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(payload)
