@@ -285,7 +285,7 @@ def _read_guard_heartbeats(jdir, now):
         ctime = ctrl.get("time")
         if not isinstance(epoch, str) or not epoch or not isinstance(phase, str):
             return {}, empty_sum
-        if not isinstance(ctime, (int, float)) or not (0 <= now - ctime <= STALE_GUARD_S + 30):
+        if not isinstance(ctime, (int, float)) or not (-30 <= now - ctime <= STALE_GUARD_S + 30):
             return {}, {**empty_sum, "same_session": True, "reason": "stale_control", "observed_bjt": fmt_bjt(ctime) if isinstance(ctime, (int, float)) else None}
         active = ctrl.get("active")
         if not isinstance(active, list) or not all(isinstance(x, int) for x in active):
@@ -303,7 +303,7 @@ def _read_guard_heartbeats(jdir, now):
             if pod.get("epoch") != epoch or pod.get("phase") != phase:
                 continue
             ptime = pod.get("time")
-            if not isinstance(ptime, (int, float)) or not (0 <= now - ptime <= STALE_GUARD_S):
+            if not isinstance(ptime, (int, float)) or not (-30 <= now - ptime <= STALE_GUARD_S):
                 continue
             raw_bad = pod.get("bad") if isinstance(pod.get("bad"), list) else []
             safe_bad = [x for x in raw_bad if isinstance(x, str) and GUARD_BAD_RE.match(x)]
