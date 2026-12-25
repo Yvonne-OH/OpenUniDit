@@ -959,6 +959,44 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
 @media (max-width:760px){
   .prGrid{grid-template-columns:1fr;gap:10px}
 }
+
+/* IB events highlight + collapsible remap batches */
+.ibEvHead{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap}
+.ibEvHead h3{margin:0}
+.ibEvPills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ibEvRow{border-bottom:1px solid var(--line2)}
+table.ibEvTbl tbody tr.evActive td{background:rgba(255,59,48,.07)}
+table.ibEvTbl tbody tr.evActive td:first-child{box-shadow:inset 3.5px 0 0 var(--redb)}
+table.ibEvTbl tbody tr.evBad td{background:rgba(255,59,48,.045)}
+table.ibEvTbl tbody tr.evBad td:first-child{box-shadow:inset 3px 0 0 var(--redb)}
+table.ibEvTbl tbody tr.evWarn td{background:rgba(255,149,0,.055)}
+table.ibEvTbl tbody tr.evWarn td:first-child{box-shadow:inset 3px 0 0 var(--orange)}
+table.ibEvTbl tbody tr.evRec td{background:rgba(52,199,89,.045)}
+table.ibEvTbl tbody tr.evRec td:first-child{box-shadow:inset 3px 0 0 var(--greenb)}
+:root[data-theme=dark] table.ibEvTbl tbody tr.evActive td{background:rgba(255,69,58,.14)}
+:root[data-theme=dark] table.ibEvTbl tbody tr.evBad td{background:rgba(255,69,58,.08)}
+:root[data-theme=dark] table.ibEvTbl tbody tr.evWarn td{background:rgba(255,159,10,.10)}
+:root[data-theme=dark] table.ibEvTbl tbody tr.evRec td{background:rgba(48,209,88,.09)}
+table.ibEvTbl td.evDurHot{color:var(--red);font-weight:700}
+:root[data-theme=dark] table.ibEvTbl td.evDurHot{color:var(--redb)}
+table.ibEvTbl tr.evSame td{color:var(--sub);opacity:.72}
+table.ibEvTbl .evChg{color:var(--blue);font-weight:600}
+:root[data-theme=dark] table.ibEvTbl .evChg{color:#6eb6ff}
+.evBadgeSolid{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--redb);color:#fff;white-space:nowrap}
+.evBadgeSolid i{width:5px;height:5px;border-radius:50%;background:#fff}
+.ibEvGroups{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.ibEvGroup{border:1px solid var(--line);border-radius:11px;background:var(--card2);overflow:hidden}
+.ibEvGroupBtn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px 14px;padding:9px 13px;background:none;border:0;color:inherit;font:inherit;font-size:12px;text-align:left;cursor:pointer;flex-wrap:wrap;font-variant-numeric:tabular-nums;transition:background .12s ease}
+.ibEvGroupBtn:hover{background:rgba(0,113,227,.045)}
+.ibEvGroupBtn .gL{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ibEvGroupBtn .gL b{color:var(--ink);font-weight:650}
+.ibEvGroupBtn .gL span.meta{color:var(--sub);font-size:11.5px}
+.ibEvGroupBtn .gAct{color:var(--blue);font-size:11.5px;font-weight:600;white-space:nowrap}
+.ibEvGroupBody{border-top:1px solid var(--line2);background:var(--card);max-height:420px;overflow:auto}
+.ibEvGroupBody table.ibEvTbl thead th{position:sticky;top:0;z-index:2}
+.ibEvGroupBody[hidden]{display:none}
+.ibEvEmptyOk{margin-top:10px;padding:9px 12px;border-radius:10px;background:rgba(52,199,89,.07);border:1px solid rgba(52,199,89,.20);font-size:12px;color:var(--sub)}
+.ibEvEmptyOk b{color:var(--ink);font-weight:600}
 </style>
 </head>
 <body data-stats="pending">
@@ -1280,8 +1318,12 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
     <div id="ibHealthBar"></div>
     <div class="card" style="margin-top:12px" id="ibGuard" aria-live="polite">启动与恢复 · 正在读取状态</div>
     <div class="card" id="ibEventsCard" style="margin-top:12px" hidden>
-      <h3>IB 异常与事件记录 <em>掉线 / 降速 / 新增错误或丢弃 / 换卡与节点重映射</em><span class="tail" id="ibEvMeta"></span></h3>
-      <div class="ibEvWrap"><table class="ibEvTbl" id="ibEvTable"></table></div>
+      <div class="ibEvHead">
+        <h3>IB 异常与事件记录 <em>异常高亮置顶 · 同批重映射默认折叠</em></h3>
+        <div class="ibEvPills" id="ibEvMeta"></div>
+      </div>
+      <div id="ibEvAlerts"></div>
+      <div id="ibEvGroups" class="ibEvGroups"></div>
     </div>
     <div class="card" id="ibNodesCard" style="margin-top:12px">
       <h3>节点 IB 端口状态 <em id="ibNodesMeta">点击色块或按钮展开 32 节点详情</em></h3>
@@ -4526,10 +4568,80 @@ function renderIB(){
   if(!evs.length){evCard.hidden=true;}
   else{
     evCard.hidden=false;
-    $('#ibEvMeta').textContent=`最近 ${evs.length} 条记录`;
-    const stTag=ev=>ev.status==='active'?'<span class="ibBadge bad">异常中</span>':ev.status==='recovered'?'<span class="ibBadge ok">已恢复</span>':ev.status==='event'?`<span class="ibBadge ${ev.severity==='bad'?'bad':'warn'}">新增事件</span>`:'<span class="ibBadge stale">变更</span>';
-    $('#ibEvTable').innerHTML=`<thead><tr><th>状态</th><th>节点 / rank</th><th>主机别名</th><th>端口</th><th>事件详情</th><th>开始时间</th><th>恢复时间</th><th>持续时长</th></tr></thead><tbody>`+
-      evs.slice(0,20).map(ev=>`<tr><td>${stTag(ev)}</td><td>node ${ev.node} <span style="color:var(--sub)">${esc(ev.ranks||'')}</span></td><td class="mono">${esc(ev.host_id||'')}</td><td class="mono">${esc(ev.port||'')}</td><td>${esc(ev.detail||'')}</td><td>${esc((ev.start_bjt||'').slice(5)||'—')}</td><td>${esc(ev.end_bjt?ev.end_bjt.slice(5):'—')}</td><td>${ev.duration_s?ibFmtDur(ev.duration_s):(ev.status==='active'?'进行中':'—')}</td></tr>`).join('')+`</tbody>`;
+    window.__ibEvOpen=window.__ibEvOpen||new Set();
+    const isReal=ev=>ev.status==='active'||ev.status==='event'||ev.status==='recovered';
+    const realEvs=evs.filter(isReal);
+    const infoEvs=evs.filter(ev=>!isReal(ev));
+    const rankOrder={active:0,event:1,recovered:2};
+    realEvs.sort((a,b)=>{
+      const oa=rankOrder[a.status]??9, ob=rankOrder[b.status]??9;
+      if(oa!==ob)return oa-ob;
+      if(a.severity!==b.severity)return a.severity==='bad'?-1:1;
+      return (b.start_ts||0)-(a.start_ts||0);
+    });
+    const cntAct=realEvs.filter(e=>e.status==='active').length;
+    const cntEvt=realEvs.filter(e=>e.status==='event').length;
+    const cntRec=realEvs.filter(e=>e.status==='recovered').length;
+    const pills=[];
+    if(cntAct)pills.push(`<span class="evBadgeSolid"><i></i>异常中 ${cntAct}</span>`);
+    if(cntEvt)pills.push(`<span class="ibBadge warn">新增错丢/掉线 ${cntEvt}</span>`);
+    if(cntRec)pills.push(`<span class="ibBadge ok">已恢复 ${cntRec}</span>`);
+    if(infoEvs.length)pills.push(`<span class="ibBadge stale">重映射/变更 ${infoEvs.length}</span>`);
+    $('#ibEvMeta').innerHTML=pills.join('');
+
+    const stTag=ev=>ev.status==='active'?'<span class="evBadgeSolid"><i></i>异常中</span>':ev.status==='recovered'?'<span class="ibBadge ok">已恢复</span>':ev.status==='event'?`<span class="ibBadge ${ev.severity==='bad'?'bad':'warn'}">${ev.severity==='bad'?'掉线/错误':'丢弃新增'}</span>`:'<span class="ibBadge stale">变更</span>';
+    const rowCls=ev=>ev.status==='active'?'evActive':(ev.status==='event'?(ev.severity==='bad'?'evBad':'evWarn'):(ev.status==='recovered'?'evRec':''));
+    const fmtDetail=txt=>esc(txt||'').replace(/(\+\d+)/g,'<b>$1</b>');
+
+    const alertsEl=$('#ibEvAlerts');
+    if(realEvs.length){
+      alertsEl.innerHTML=`<div class="ibEvWrap"><table class="ibEvTbl"><thead><tr><th>状态</th><th>节点 / rank</th><th>主机别名</th><th>端口</th><th>事件详情</th><th>开始时间</th><th>恢复时间</th><th>持续时长</th></tr></thead><tbody>`+
+        realEvs.map(ev=>`<tr class="${rowCls(ev)}"><td>${stTag(ev)}</td><td><b>node ${ev.node}</b> <span style="color:var(--sub)">${esc(ev.ranks||'')}</span></td><td class="mono">${esc(ev.host_id||'')}</td><td class="mono"><b>${esc(ev.port||'')}</b></td><td>${fmtDetail(ev.detail)}</td><td>${esc((ev.start_bjt||'').slice(5)||'—')}</td><td>${esc(ev.end_bjt?ev.end_bjt.slice(5):'—')}</td><td class="${ev.status==='active'?'evDurHot':''}">${ev.duration_s?ibFmtDur(ev.duration_s):(ev.status==='active'?'进行中':'—')}</td></tr>`).join('')+
+        `</tbody></table></div>`;
+    }else{
+      alertsEl.innerHTML=`<div class="ibEvEmptyOk"><b>✓ 当前无掉线、降速或新增错包/丢弃</b> · 下方变更记录已折叠</div>`;
+    }
+
+    // Group remap events by (transition, timestamp second) so 31 identical-second lines fold into 1 clean row
+    const groupMap=new Map();
+    const otherInfo=[];
+    infoEvs.forEach(ev=>{
+      if(ev.kind==='remap'){
+        const m=(ev.detail||'').match(/物理主机重映射：(.+?)\s+节点\s+(\d+)\s*→\s*(.+?)\s+节点\s+(\d+)/);
+        const label=m?`${m[1]} → ${m[3]}`:'物理主机重映射';
+        const gKey=`remap|${label}|${ev.start_bjt||''}`;
+        if(!groupMap.has(gKey))groupMap.set(gKey,{key:gKey,label,at:ev.start_bjt||'',items:[]});
+        groupMap.get(gKey).items.push({ev,fromN:m?+m[2]:null,toN:m?+m[4]:null});
+      }else otherInfo.push(ev);
+    });
+    const groups=[...groupMap.values()];
+    if(otherInfo.length)groups.push({key:'other_info',label:'其他变更（换卡/重建基线）',at:otherInfo[0].start_bjt||'',items:otherInfo.map(ev=>({ev,fromN:null,toN:null})),isOther:true});
+    const gEl=$('#ibEvGroups');
+    gEl.innerHTML=groups.map(g=>{
+      const open=window.__ibEvOpen.has(g.key);
+      const changedN=g.isOther?0:g.items.filter(x=>x.fromN!==null&&x.fromN!==x.toN).length;
+      const sameN=g.isOther?0:(g.items.length-changedN);
+      const subMeta=g.isOther?`${g.items.length} 条`:`${changedN} 台编号变化${sameN?` · ${sameN} 台未变`:''} · ${esc((g.at||'').slice(5)||'—')}`;
+      const bodyRows=g.items.slice().sort((a,b)=>(a.ev.node??999)-(b.ev.node??999)).map(({ev,fromN,toN})=>{
+        const same=fromN!==null&&fromN===toN;
+        const detHtml=g.isOther?esc(ev.detail||''):(same?`节点 ${fromN}（未变）`:`<span class="evChg">节点 ${fromN} → ${toN}</span>`);
+        return `<tr class="${same?'evSame':''}"><td><span class="ibBadge stale">${g.isOther?'变更':'重映射'}</span></td><td>node ${ev.node} <span style="color:var(--sub)">${esc(ev.ranks||'')}</span></td><td class="mono">${esc(ev.host_id||'')}</td><td class="mono">${esc(ev.port||'')}</td><td>${detHtml}</td><td>${esc((ev.start_bjt||'').slice(5)||'—')}</td></tr>`;
+      }).join('');
+      return `<div class="ibEvGroup">`+
+        `<button type="button" class="ibEvGroupBtn" data-gkey="${esc(g.key)}" aria-expanded="${open}">`+
+        `<span class="gL"><span class="ibBadge stale">${g.isOther?'变更':'批次重映射'}</span><b>${esc(g.label)}</b><span class="meta">${g.items.length} 台 · ${subMeta}</span></span>`+
+        `<span class="gAct">${open?'收起 ▴':`展开 ${g.items.length} 条 ▾`}</span>`+
+        `</button>`+
+        `<div class="ibEvGroupBody"${open?'':' hidden'}><table class="ibEvTbl"><thead><tr><th>类型</th><th>当前节点 / rank</th><th>主机别名</th><th>端口</th><th>变化</th><th>时间</th></tr></thead><tbody>${bodyRows}</tbody></table></div>`+
+        `</div>`;
+    }).join('');
+    gEl.querySelectorAll('.ibEvGroupBtn').forEach(btn=>{
+      btn.addEventListener('click',()=>{
+        const k=btn.dataset.gkey;
+        if(window.__ibEvOpen.has(k))window.__ibEvOpen.delete(k);else window.__ibEvOpen.add(k);
+        renderIB();
+      });
+    });
   }
   // Filter & sort nodes
   const allNodes=(d.nodes||[]).slice();
