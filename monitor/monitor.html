@@ -798,43 +798,44 @@ table.ibEvTbl{width:100%;font-size:11.5px;border-collapse:collapse;font-variant-
 table.ibEvTbl th,table.ibEvTbl td{padding:8px 10px;border-bottom:1px solid var(--line2);text-align:left;white-space:nowrap}
 table.ibEvTbl th{background:var(--card2);color:var(--sub);font-weight:600}
 table.ibEvTbl tr:last-child td{border-bottom:0}
-.ibNodeList{display:flex;flex-direction:column;margin-top:12px;border:1px solid var(--line);border-radius:13px;overflow:hidden}
-.ibNode{border-bottom:1px solid var(--line2);background:var(--card)}
-.ibNode:last-child{border-bottom:0}
-.ibRowBtn{width:100%;display:grid;grid-template-columns:minmax(150px,1.15fr) minmax(130px,.95fr) minmax(110px,.75fr) minmax(165px,1.15fr) auto 18px;align-items:center;gap:10px 14px;padding:11px 14px;background:none;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .12s ease;font-variant-numeric:tabular-nums}
-.ibRowBtn:hover{background:rgba(0,113,227,.045)}
-:root[data-theme=dark] .ibRowBtn:hover{background:rgba(64,156,255,.08)}
-.ibRowBtn:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
-.ibNode.open>.ibRowBtn{background:var(--card2);border-bottom:1px solid var(--line2)}
-.ibNName{display:flex;flex-direction:column;gap:1px;min-width:0}
-.ibNName b{font-size:13px;font-weight:650;color:var(--ink)}
-.ibNName span{font-size:11px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ibHostTag{font-family:var(--mono);font-size:10.5px;color:var(--sub);padding:1px 5px;border-radius:5px;background:var(--card2);border:1px solid var(--line2);margin-left:5px}
-.ibStrip{display:flex;align-items:center;gap:4px}
-.ibPip{width:13px;height:18px;border-radius:4px;background:var(--greenb);position:relative;flex:none;box-shadow:inset 0 -1px 0 rgba(0,0,0,.08)}
-.ibPip.down{background:var(--redb)}
-.ibPip.deg{background:var(--orange)}
-.ibPip.stale{background:transparent;border:1.5px dashed var(--sub2);box-shadow:none}
-.ibPip.hist::after{content:"";position:absolute;top:-2px;right:-2px;width:5px;height:5px;border-radius:50%;background:var(--orange);border:1px solid var(--card)}
-.ibRateCol{font-size:12px;color:var(--ink);white-space:nowrap}
-.ibRateCol small{display:block;font-size:10.5px;color:var(--sub)}
-.ibFlowCol{display:flex;flex-direction:column;gap:2px;font-size:11.5px;color:var(--ink);white-space:nowrap}
-.ibFlowCol span{display:flex;align-items:center;gap:8px;justify-content:flex-end}
-.ibFlowCol em{font-style:normal;color:var(--sub);font-size:10.5px}
-.ibFlowCol b.rx{color:var(--teal)}
-.ibFlowCol b.tx{color:var(--indigo)}
-.ibBadges{display:flex;align-items:center;gap:5px;justify-content:flex-end;flex-wrap:wrap}
-.ibBadge{font-size:10.5px;font-weight:600;padding:1.5px 6.5px;border-radius:999px;white-space:nowrap}
-.ibBadge.hist{color:#8c6330;background:rgba(162,132,94,.14)}
-.ibBadge.bad{color:var(--red);background:rgba(255,59,48,.11)}
-.ibBadge.warn{color:#b45d00;background:rgba(255,149,0,.12)}
-.ibBadge.ok{color:var(--green);background:rgba(52,199,89,.10)}
+.ibNodeList{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}
+.ibTile{display:flex;flex-direction:column;gap:6px;padding:9px 10px 8px;border-radius:11px;background:var(--card2);border:1px solid var(--line2);color:inherit;font:inherit;text-align:left;cursor:pointer;transition:border-color .14s ease,background .14s ease,box-shadow .14s ease;min-width:0;font-variant-numeric:tabular-nums;position:relative}
+.ibTile:hover{border-color:var(--line);background:var(--card);box-shadow:0 2px 8px rgba(0,0,0,.05)}
+.ibTile:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.ibTile.open{border-color:var(--blue);background:var(--card);box-shadow:0 0 0 2px rgba(0,113,227,.16)}
+:root[data-theme=dark] .ibTile.open{box-shadow:0 0 0 2px rgba(64,156,255,.24)}
+.ibTile.hasDown{border-color:rgba(255,59,48,.42);background:rgba(255,59,48,.04)}
+.ibTile.hasDeg{border-color:rgba(255,149,0,.40);background:rgba(255,149,0,.04)}
+.ibTile.isStale{border-style:dashed;opacity:.82}
+.ibTTop{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.ibTTop b{font-size:12.5px;font-weight:700;color:var(--ink);white-space:nowrap}
+.ibTTop small{font-size:10.5px;font-weight:500;color:var(--sub);margin-left:4px}
+.ibStrip{display:flex;align-items:center;gap:3px;width:100%}
+.ibPip{flex:1;height:8px;min-width:6px;border-radius:2.5px;background:var(--greenb);position:relative;opacity:.92}
+.ibPip.down{background:var(--redb);opacity:1}
+.ibPip.deg{background:var(--orange);opacity:1}
+.ibPip.stale{background:transparent;border:1.2px dashed var(--sub2);opacity:.8}
+.ibPip.hist::after{content:"";position:absolute;top:-2px;right:-1.5px;width:4.5px;height:4.5px;border-radius:50%;background:var(--orange);border:1px solid var(--card2)}
+.ibTBot{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.5px;color:var(--sub);white-space:nowrap}
+.ibTFlow{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.ibTFlow .rx{color:var(--teal)}
+.ibTFlow .tx{color:var(--indigo)}
+.ibTFlow em{font-style:normal;font-weight:500;color:var(--sub);margin-left:1px}
+.ibTRate{font-size:10px;color:var(--sub)}
+.ibBadge{font-size:10px;font-weight:650;padding:1px 5.5px;border-radius:999px;white-space:nowrap;line-height:1.4}
+.ibBadge.hist{color:#8c6330;background:rgba(162,132,94,.16)}
+.ibBadge.bad{color:var(--red);background:rgba(255,59,48,.13)}
+.ibBadge.warn{color:#b45d00;background:rgba(255,149,0,.14)}
+.ibBadge.ok{color:var(--green);background:rgba(52,199,89,.11)}
 .ibBadge.stale{color:var(--sub);background:var(--line2)}
-:root[data-theme=dark] .ibBadge.hist{color:var(--brown);background:rgba(172,142,104,.20)}
-:root[data-theme=dark] .ibBadge.warn{color:var(--orange);background:rgba(255,159,10,.16)}
-.ibChev{color:var(--sub2);transition:transform .16s ease;font-size:14px;text-align:center}
-.ibNode.open .ibChev{transform:rotate(90deg);color:var(--blue)}
-.ibDetail{padding:14px 16px 16px;background:color-mix(in srgb,var(--card2) 55%,var(--card) 45%);border-top:0}
+:root[data-theme=dark] .ibBadge.hist{color:var(--brown);background:rgba(172,142,104,.22)}
+:root[data-theme=dark] .ibBadge.warn{color:var(--orange);background:rgba(255,159,10,.18)}
+.ibDrawer{grid-column:1 / -1;padding:13px 14px 14px;border-radius:12px;background:color-mix(in srgb,var(--card2) 60%,var(--card) 40%);border:1px solid var(--blue);box-shadow:0 4px 16px rgba(0,113,227,.07)}
+.ibDrawerHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.ibDrawerHead b{font-size:13.5px;color:var(--ink)}
+.ibDrawerHead .meta{font-size:11.5px;color:var(--sub);font-family:var(--mono);margin-left:6px}
+.ibClose{font:inherit;font-size:11.5px;color:var(--sub);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:3px 10px;cursor:pointer}
+.ibClose:hover{color:var(--ink);border-color:var(--blue)}
 .ibPortWrap{overflow:auto;border:1px solid var(--line);border-radius:11px;background:var(--card)}
 table.ibPortTbl{width:100%;font-size:11.5px;border-collapse:collapse;font-variant-numeric:tabular-nums}
 table.ibPortTbl th,table.ibPortTbl td{padding:8px 10px;border-bottom:1px solid var(--line2);white-space:nowrap;vertical-align:middle}
@@ -854,16 +855,59 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
 .ibCntHi{color:var(--red);font-weight:700}
 .ibCntHist{color:#8c6330;font-weight:600}
 :root[data-theme=dark] .ibCntHist{color:var(--brown)}
+@media (max-width:1100px){
+  .ibNodeList{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media (max-width:960px){
   .ibKpis{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .ibRowBtn{grid-template-columns:minmax(120px,1fr) auto 18px}
-  .ibRateCol,.ibFlowCol,.ibBadges{grid-column:1 / -1;justify-content:flex-start}
-  .ibStrip{grid-column:1 / -1}
+}
+@media (max-width:560px){
+  .ibNodeList{grid-template-columns:1fr}
 }
 @media (max-width:520px){
   .ibKpis{grid-template-columns:1fr 1fr;gap:9px}
   .ibKpi{padding:11px 12px}
   .ibKpi .kv{font-size:20px}
+}
+
+/* Shared compact Cover + collapsible dropdown for 32-node sections */
+.foldCover{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.foldTop{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+.foldPills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.foldPill{font:inherit;font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--card2);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:5px;min-height:28px;font-variant-numeric:tabular-nums;transition:border-color .14s ease,background .14s ease}
+.foldPill:hover{border-color:var(--blue)}
+.foldPill i{width:6px;height:6px;border-radius:50%;flex:none}
+.foldPill.ok i{background:var(--greenb)}
+.foldPill.warn i{background:var(--orange)}
+.foldPill.repeat i{background:var(--purple)}
+.foldPill.low i{background:var(--blue)}
+.foldPill.bad i{background:var(--redb)}
+.foldPill.hist i{background:var(--brown)}
+.foldPill.muted i{background:var(--sub2)}
+.foldToggle{font:inherit;font-size:12px;font-weight:600;color:var(--blue);background:rgba(0,113,227,.07);border:1px solid rgba(0,113,227,.22);border-radius:999px;padding:5px 13px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;min-height:30px;white-space:nowrap;transition:background .14s ease,border-color .14s ease}
+.foldToggle:hover{background:rgba(0,113,227,.13);border-color:var(--blue)}
+:root[data-theme=dark] .foldToggle{background:rgba(64,156,255,.12);border-color:rgba(64,156,255,.28)}
+.foldStrip{display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:3px;align-items:center}
+.foldCell{height:20px;border-radius:4px;border:0;padding:0;cursor:pointer;background:var(--greenb);opacity:.82;position:relative;transition:transform .12s ease,opacity .12s ease}
+.foldCell:hover{transform:translateY(-2px);opacity:1;z-index:2}
+.foldCell:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.foldCell.warn{background:var(--orange);opacity:.95}
+.foldCell.repeat{background:var(--purple);opacity:.95}
+.foldCell.low{background:var(--blue);opacity:.92}
+.foldCell.bad{background:var(--redb);opacity:1}
+.foldCell.stale{background:transparent;border:1.3px dashed var(--sub2);opacity:.78}
+.foldCell.hist::after{content:"";position:absolute;top:-2px;right:-1px;width:5px;height:5px;border-radius:50%;background:var(--orange);border:1px solid var(--card)}
+.foldCell.picked{box-shadow:0 0 0 2px var(--blue);opacity:1}
+.foldSummary{font-size:11.5px;color:var(--sub);line-height:1.45;display:flex;align-items:center;justify-content:space-between;gap:6px 14px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.foldSummary b{color:var(--ink);font-weight:600}
+.foldBody{margin-top:12px;padding-top:12px;border-top:1px dashed var(--line)}
+.foldBody[hidden]{display:none}
+@media (max-width:760px){
+  .foldStrip{grid-template-columns:repeat(16,minmax(0,1fr));gap:3px}
+  .foldCell{height:18px}
+}
+@media (max-width:440px){
+  .foldStrip{grid-template-columns:repeat(8,minmax(0,1fr))}
 }
 </style>
 </head>
@@ -1123,6 +1167,15 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
     <div class="card" id="nodeDist"><h3>节点分布</h3></div>
     <div class="card" id="nodeStatus">
       <h3>节点逐台状态 <em id="nodeSnapMeta">—</em></h3>
+      <div class="foldCover" id="nodeCover">
+        <div class="foldTop">
+          <div class="foldPills" id="nodeCoverPills"></div>
+          <button type="button" class="foldToggle" id="nodeFoldBtn" aria-expanded="false" aria-controls="nodeStatusBody">展开全部 32 节点 ▾</button>
+        </div>
+        <div class="foldStrip" id="nodeCoverStrip" role="group" aria-label="32 节点状态速览条"></div>
+        <div class="foldSummary" id="nodeCoverSum"></div>
+      </div>
+      <div class="foldBody" id="nodeStatusBody" hidden>
       <div class="nodeTools" id="nodeTools" hidden>
         <select id="nodeFocus" aria-label="按指标筛选最高和最低各 3 台节点" aria-controls="nodeGrid">
           <option value="">全部节点</option>
@@ -1142,6 +1195,7 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
       <div id="nodeMessage" role="status" hidden></div>
       <div class="nodes" id="nodeGrid"></div>
       <p class="note" style="margin-top:12px">节点卡同时展示两层数据：<b>TRAIN_GC</b>（训练进程自报 allocated，条形按单卡 80 GiB 换算）和 <b>DCGM / node_exporter</b>（实采 GPU 利用率、温度、整机可用内存、OOM）。DCGM 的 FB_USED 含 CUDA 上下文与 PyTorch 缓存分配器，与 TRAIN_GC 的 allocated 口径不同，不可直接相减；OOM 为整机累计计数，页面按节点取相邻两次采样的增量，不能直接归因给当前作业。宿主 IP 由 AIHC 客户端按当前运行中作业动态获取，作业重建后会自动重新查询。</p>
+      </div>
     </div>
   </section>
 
@@ -1159,7 +1213,16 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
       <div class="ibEvWrap"><table class="ibEvTbl" id="ibEvTable"></table></div>
     </div>
     <div class="card" id="ibNodesCard" style="margin-top:12px">
-      <h3>节点 IB 端口状态 <em id="ibNodesMeta">点击任意节点展开 8 端口对比与历史曲线</em></h3>
+      <h3>节点 IB 端口状态 <em id="ibNodesMeta">点击色块或按钮展开 32 节点详情</em></h3>
+      <div class="foldCover" id="ibCover">
+        <div class="foldTop">
+          <div class="foldPills" id="ibCoverPills"></div>
+          <button type="button" class="foldToggle" id="ibFoldBtn" aria-expanded="false" aria-controls="ibNodesBody">展开全部 32 节点 ▾</button>
+        </div>
+        <div class="foldStrip" id="ibCoverStrip" role="group" aria-label="32 节点 IB 状态速览条"></div>
+        <div class="foldSummary" id="ibCoverSum"></div>
+      </div>
+      <div class="foldBody" id="ibNodesBody" hidden>
       <div class="ibTools">
         <div class="left">
           <div class="tabs" id="ibFilterTabs" role="group" aria-label="按 IB 状态筛选">
@@ -1178,11 +1241,12 @@ table.ibPortTbl tr:last-child td{border-bottom:0}
           <span><i class="sw" style="background:var(--orange)"></i>降速</span>
           <span><i class="sw" style="background:var(--redb)"></i>Down</span>
           <span><i class="sw" style="border:1.5px dashed var(--sub2);background:none"></i>缺失/过期</span>
-          <span><i class="sw dot" style="background:var(--orange);width:6px;height:6px"></i>角标=历史累计</span>
+          <span><i class="sw dot" style="background:var(--orange);width:6px;height:6px"></i>角标=历史 · 历 掉/错丢</span>
         </div>
       </div>
       <div id="ibNodeList" class="ibNodeList"><div class="empty">等待 IB 采集快照…</div></div>
       <p class="note" style="margin-top:11px">仅统计训练 HCA 端口（正则 <code>mlx5_&lt;N&gt;</code>），自动排除 <code>mlx5_bond_0</code> 等非训练接口。RX/TX 为相邻两次有效采样的字节差 ÷ 时间差 ÷ 10<sup>9</sup>（GB/s）；首次采样、计数回退、间隔过长或卡指纹变化会自动重建基线。物理主机以匿名哈希标识，不在公网暴露内网 IP 与采集接口。</p>
+      </div>
     </div>
   </section>
 
@@ -2579,6 +2643,7 @@ function renderPeers(){
 $('#nodeDist').addEventListener('click',e=>{
   const btn=e.target.closest('button[data-peer]');
   if(!btn)return;
+  setNodeOpen(true);
   nodeFocus.value='';
   nodeFocus.dispatchEvent(new Event('change'));
   const card=$('.nd[data-node="'+btn.dataset.peer+'"]');
@@ -2666,9 +2731,62 @@ nodeFocus.addEventListener('change',()=>{
 });
 function hideNodeTools(){
   stateBar.hidden=true;
+  renderNodeCover([]);
   stateFilter='';
   $('#nodeTools').hidden=true;
   $('#nodeMessage').hidden=true;
+}
+let nodeFoldOpen=false;
+function setNodeOpen(open){
+  nodeFoldOpen=!!open;
+  const body=$('#nodeStatusBody'), btn=$('#nodeFoldBtn');
+  if(body)body.hidden=!nodeFoldOpen;
+  if(btn){btn.setAttribute('aria-expanded',String(nodeFoldOpen));btn.textContent=nodeFoldOpen?'收起明细 ▴':'展开全部 '+($('#nodeGrid')?.children.length||32)+' 节点 ▾';}
+}
+$('#nodeFoldBtn')?.addEventListener('click',()=>setNodeOpen(!nodeFoldOpen));
+function renderNodeCover(rows){
+  const pills=$('#nodeCoverPills'), strip=$('#nodeCoverStrip'), sum=$('#nodeCoverSum'), btn=$('#nodeFoldBtn');
+  if(!pills||!strip||!sum)return;
+  if(!rows.length){pills.innerHTML='';strip.innerHTML='';sum.textContent='等待节点实采数据';if(btn)btn.hidden=true;return}
+  if(btn){btn.hidden=false;btn.textContent=nodeFoldOpen?'收起明细 ▴':`展开全部 ${rows.length} 节点 ▾`;}
+  const counts=new Map();
+  rows.forEach(r=>counts.set(r.state.key,(counts.get(r.state.key)||0)+1));
+  const pillMeta=[['','全部','muted'],['ok','范围内','ok'],['high','偏高','warn'],['low','偏低','low'],['mixed','高低并存','warn'],['repeat','反复偏离','repeat'],['oom','OOM 增量','bad'],['stale','历史快照','muted'],['missing','缺测','muted']];
+  pills.innerHTML=pillMeta.filter(([k])=>!k||counts.has(k)).map(([k,lab,cls])=>{
+    const cnt=k?counts.get(k):rows.length;
+    return `<button type="button" class="foldPill ${cls}" data-ncf="${k}"><i></i>${lab} ${cnt}</button>`;
+  }).join('');
+  pills.querySelectorAll('[data-ncf]').forEach(b=>b.addEventListener('click',()=>{
+    stateFilter=b.dataset.ncf;
+    nodeFocus.value='';
+    setNodeOpen(true);
+    const cl=D.cluster;
+    if(cl?.probe?.latest)renderNodeCards(cl.probe.latest,cl.latest.nodes||[]);
+  }));
+  strip.innerHTML=rows.map(r=>{
+    const k=r.state.key;
+    const cls=k==='ok'?'':(k==='repeat'?'repeat':(k==='low'?'low':(k==='high'||k==='mixed'?'warn':(k==='stale'||k==='missing'?'stale':'bad'))));
+    const u=Number.isFinite(r.values.gpu)?`${fmt(r.values.gpu,1)}%`:'—';
+    const tm=Number.isFinite(r.values.temp)?`${fmt(r.values.temp,0)}°C`:'—';
+    const vr=Number.isFinite(r.values.vram)?`${fmt(r.values.vram,2)}/80G`:'—';
+    return `<button type="button" class="foldCell ${cls}" data-njump="${r.node}" title="节点 ${r.node} · ${esc(r.state.label)} · GPU ${u} · 温 ${tm} · 显存 ${vr}" aria-label="节点 ${r.node} ${esc(r.state.label)}"></button>`;
+  }).join('');
+  strip.querySelectorAll('[data-njump]').forEach(b=>b.addEventListener('click',()=>{
+    const n=b.dataset.njump;
+    stateFilter='';nodeFocus.value='';setNodeOpen(true);
+    const cl=D.cluster;
+    if(cl?.probe?.latest)renderNodeCards(cl.probe.latest,cl.latest.nodes||[]);
+    const card=$('.nd[data-node="'+n+'"]');
+    if(card){card.dataset.picked='true';card.tabIndex=-1;card.focus({preventScroll:true});card.scrollIntoView({block:'center',behavior:'smooth'});card.addEventListener('blur',()=>delete card.dataset.picked,{once:true});}
+  }));
+  const attention=rows.filter(r=>r.state.key!=='ok'&&r.state.key!=='stale'&&r.state.key!=='missing');
+  const gpus=rows.map(r=>r.values.gpu).filter(Number.isFinite);
+  const temps=rows.map(r=>r.values.temp).filter(Number.isFinite);
+  const rangeTxt=(gpus.length?`GPU ${fmt(Math.min(...gpus),1)}–${fmt(Math.max(...gpus),0)}%`:'')+(temps.length?` · 最高温 ${fmt(Math.min(...temps),0)}–${fmt(Math.max(...temps),0)}°C`:'');
+  const attnTxt=attention.length
+    ?`重点关注：<b>${attention.slice(0,3).map(r=>`节点 ${r.node}（${esc(r.state.label)}）`).join('、')}</b>${attention.length>3?` 等 ${attention.length} 台`:''}`
+    :`全部 ${rows.length} 台节点均在同组正常范围内`;
+  sum.innerHTML=`<span>${attnTxt}</span><span>${rangeTxt} · 点击色块直达该节点</span>`;
 }
 function renderNodeCards(pl,nd){
   const nodeGauge=(pct,val,side)=>{
@@ -2693,6 +2811,7 @@ function renderNodeCards(pl,nd){
   const age=serverNow()-pl.time,stale=!Number.isFinite(age)||age>300||age< -5;
   for(const row of rows)row.state=nodeState(report,row,stale);
   renderStateBar(rows);
+  renderNodeCover(rows);
   const visible=rows.filter(r=>stateFilter?r.state.key===stateFilter:!focus||marks.get(r.node)[focus]);
   $('#nodeTools').hidden=!rows.length;
   $('#nodeMessage').hidden=(!focus&&!stateFilter)||!!visible.length||!rows.length;
@@ -4034,6 +4153,52 @@ function ibDrawHistory(host, node, dir){
   });
   svg.addEventListener('mouseleave',()=>{ov.innerHTML='';hideTip()});
 }
+let ibFoldOpen=false;
+function setIbOpen(open){
+  ibFoldOpen=!!open;
+  const body=$('#ibNodesBody'), btn=$('#ibFoldBtn');
+  if(body)body.hidden=!ibFoldOpen;
+  if(btn){btn.setAttribute('aria-expanded',String(ibFoldOpen));const n=IB_DATA?.nodes?.length||32;btn.textContent=ibFoldOpen?'收起明细 ▴':`展开全部 ${n} 节点 ▾`;}
+  if(ibFoldOpen&&IB_DATA)renderIB();
+}
+$('#ibFoldBtn')?.addEventListener('click',()=>setIbOpen(!ibFoldOpen));
+function renderIbCover(d,allNodes){
+  const pills=$('#ibCoverPills'), strip=$('#ibCoverStrip'), sum=$('#ibCoverSum'), btn=$('#ibFoldBtn');
+  if(!pills||!strip||!sum)return;
+  if(!allNodes.length){pills.innerHTML='';strip.innerHTML='';sum.textContent='等待 IB 采样数据';if(btn)btn.hidden=true;return}
+  const s=d.summary||{};
+  if(btn){btn.hidden=false;btn.textContent=ibFoldOpen?'收起明细 ▴':`展开全部 ${allNodes.length} 节点 ▾`;}
+  const anomN=allNodes.filter(n=>n.down>0||n.degraded>0||n.stale||n.missing||n.new_anomalies>0).length;
+  const histN=allNodes.filter(n=>n.hist_down>0||n.hist_err>0).length;
+  pills.innerHTML=[
+    `<button type="button" class="foldPill muted" data-ibcf="all"><i></i>全部 ${allNodes.length}</button>`,
+    `<button type="button" class="foldPill ${anomN>0?'bad':'ok'}" data-ibcf="anom"><i></i>异常 / 缺失 ${anomN}</button>`,
+    `<button type="button" class="foldPill hist" data-ibcf="hist"><i></i>历史掉线/错丢 ${histN}</button>`
+  ].join('');
+  pills.querySelectorAll('[data-ibcf]').forEach(b=>b.addEventListener('click',()=>{
+    ibFilter=b.dataset.ibcf;
+    $$('#ibFilterTabs button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.ibf===ibFilter)));
+    setIbOpen(true);
+  }));
+  const sorted=allNodes.slice().sort((a,b)=>a.node-b.node);
+  strip.innerHTML=sorted.map(n=>{
+    const cls=n.stale||n.missing?'stale':(n.down>0?'bad':(n.degraded>0||n.new_anomalies>0?'warn':''));
+    const hasH=n.hist_down>0||n.hist_err>0;
+    const tip=`node ${n.node} · ${n.host_id} · 在线 ${n.active}/${n.expected} · ${n.rate_mode??'—'} Gbps · RX ${n.rx_sum!=null?n.rx_sum.toFixed(1):'—'} / TX ${n.tx_sum!=null?n.tx_sum.toFixed(1):'—'} GB/s${hasH?` · 历史 掉${n.hist_down}/错丢${n.hist_err}`:''}`;
+    return `<button type="button" class="foldCell ${cls}${hasH?' hist':''}${ibExpanded.has(n.host_id)?' picked':''}" data-ibjump="${esc(n.host_id)}" title="${esc(tip)}" aria-label="node ${n.node}"></button>`;
+  }).join('');
+  strip.querySelectorAll('[data-ibjump]').forEach(b=>b.addEventListener('click',()=>{
+    const hid=b.dataset.ibjump;
+    ibFilter='all';
+    $$('#ibFilterTabs button').forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.ibf==='all')));
+    ibExpanded.clear();ibExpanded.add(hid);
+    setIbOpen(true);
+    setTimeout(()=>{document.getElementById('ibDrawerBox')?.scrollIntoView({block:'nearest',behavior:'smooth'})},30);
+  }));
+  const flowTxt=s.rx_total_gbs!=null?`RX ${fmt(s.rx_total_gbs,1)} / TX ${fmt(s.tx_total_gbs,1)} GB/s`:'基线建立中';
+  const statTxt=anomN>0?`<b>${anomN} 台存在异常或缺失</b>`:`在线 <b>${fmtInt(s.ports_active)}/${fmtInt(s.ports_expected)}</b> Active · 无新增异常`;
+  sum.innerHTML=`<span>${statTxt}${s.hist_down_ports?` · 历史掉线 ${s.hist_down_ports} 口（${histN} 台）`:''}</span><span>${flowTxt} · 点击色块直达该机 8 端口</span>`;
+}
 function renderIB(){
   const d=IB_DATA;
   const kpiEl=$('#ibKpis'), barEl=$('#ibHealthBar'), evCard=$('#ibEventsCard'), listEl=$('#ibNodeList'), metaEl=$('#ibMeta');
@@ -4074,6 +4239,7 @@ function renderIB(){
   }
   // Filter & sort nodes
   const allNodes=(d.nodes||[]).slice();
+  renderIbCover(d,allNodes);
   const filt=allNodes.filter(n=>{
     if(ibFilter==='anom')return n.down>0||n.degraded>0||n.stale||n.missing||n.new_anomalies>0;
     if(ibFilter==='hist')return n.hist_down>0||n.hist_err>0;
@@ -4089,102 +4255,113 @@ function renderIB(){
     }
     return a.node-b.node;
   });
-  $('#ibNodesMeta').textContent=`显示 ${filt.length} / ${allNodes.length} 台 · 点击任意节点展开 8 端口对比与历史曲线`;
+  $('#ibNodesMeta').textContent=ibFoldOpen?`显示 ${filt.length} / ${allNodes.length} 台 · 点击任意卡片展开 8 端口对比与曲线`:`${allNodes.length} 台主机 · ${s.ports_active}/${s.ports_expected} 端口 Active · 点击展开明细`;
   if(!filt.length){
     listEl.innerHTML=`<div class="empty" style="padding:20px">${ibFilter==='anom'?'当前无异常或缺失节点':'无匹配节点'}</div>`;
     return;
   }
-  const maxNodeFlow=Math.max(0.1,...allNodes.flatMap(n=>[(n.rx_sum||0),(n.tx_sum||0)]));
-  listEl.innerHTML=filt.map(n=>{
-    const open=ibExpanded.has(n.host_id);
+  // Determine effective column count so drawer opens cleanly right below the clicked tile's row
+  if(!ibFoldOpen)return;
+  const w=listEl.clientWidth||window.innerWidth||1000;
+  const cols=w<530?1:(w<1040?2:4);
+  const openNode=filt.find(n=>ibExpanded.has(n.host_id))||null;
+  const openIdx=openNode?filt.indexOf(openNode):-1;
+  const drawerAfter=openIdx>=0?Math.min(filt.length-1,Math.floor(openIdx/cols)*cols+cols-1):-1;
+
+  const buildDrawer=(n)=>{
+    const pMax=Math.max(0.1,...(n.ports||[]).flatMap(p=>[p.rx_gbs||0,p.tx_gbs||0]));
+    const rows=(n.ports||[]).map((p,pi)=>{
+      const col=ibPortColor(pi);
+      const stCls=p.stale||p.missing?'muted':(p.state_id!==4?'bad':(p.degraded?'warn':'ok'));
+      const rxW=p.rx_gbs!=null?Math.max(2,p.rx_gbs/pMax*100):0;
+      const txW=p.tx_gbs!=null?Math.max(2,p.tx_gbs/pMax*100):0;
+      const cntCell=(f)=>{
+        const tot=p.counters?.[f]||0, nw=p.new_since_base?.[f]||0, dl=p.deltas?.[f]||0;
+        if(tot===0)return '<span style="color:var(--sub2)">0</span>';
+        if(nw>0||dl>0)return `<span class="ibCntHi">${fmtInt(tot)}</span> <small style="color:var(--red)">(+${fmtInt(nw)})</small>`;
+        return `<span class="ibCntHist" title="监测建立基线前已存在的历史累计">${fmtInt(tot)}</span>`;
+      };
+      return `<tr>`+
+        `<td><span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-weight:600"><i style="width:7px;height:7px;border-radius:2px;background:${col}"></i>${esc(p.key)}</span></td>`+
+        `<td><span class="ibStatPill ${stCls}"><i></i>${esc(p.state)}</span> <span style="color:var(--sub);font-size:10.5px">${esc(p.phys_state||'')}</span></td>`+
+        `<td class="num">${p.rate_gbps!=null?`<b${p.degraded?' style="color:var(--orange)"':''}>${fmt(p.rate_gbps,0)}</b> Gbps`:'—'}</td>`+
+        `<td class="num"><div class="ibPortFlow"><span class="ibFBar"><i style="width:${rxW.toFixed(1)}%;background:var(--teal)"></i></span><b>${p.rx_gbs!=null?p.rx_gbs.toFixed(3):'—'}</b></div></td>`+
+        `<td class="num"><div class="ibPortFlow"><span class="ibFBar"><i style="width:${txW.toFixed(1)}%;background:var(--indigo)"></i></span><b>${p.tx_gbs!=null?p.tx_gbs.toFixed(3):'—'}</b></div></td>`+
+        `<td class="num">${cntCell('link_downed')}</td>`+
+        `<td class="num">${cntCell('errors_rx')}</td>`+
+        `<td class="num">${cntCell('symbol_err')}</td>`+
+        `<td class="num">${cntCell('discards_tx')}</td>`+
+        `<td style="color:var(--sub);font-size:10.5px">${esc([p.hca_type,p.firmware].filter(Boolean).join(' · ')||'—')}</td>`+
+        `</tr>`;
+    }).join('');
+    const leg=(n.ports||[]).map((p,pi)=>`<span><i style="background:${ibPortColor(pi)}"></i>${esc(p.dev)}</span>`).join('');
+    const remapLine=(n.remaps||[]).length?` · ${esc(n.remaps.at(-1).text)}`:'';
+    return `<div class="ibDrawer" id="ibDrawerBox">
+      <div class="ibDrawerHead">
+        <div><b>node ${n.node}</b><span class="meta">${esc(n.host_id)} · rank ${esc(n.ranks||'—')} · 在线 ${n.active}/${n.expected}${remapLine}</span></div>
+        <button type="button" class="ibClose" id="ibCloseDrawer">收起 ×</button>
+      </div>
+      <div class="ibPortWrap"><table class="ibPortTbl">
+        <thead><tr><th>端口</th><th>状态 / 物理</th><th class="num">协商速率</th><th class="num">RX 接收 GB/s</th><th class="num">TX 发送 GB/s</th><th class="num">掉线</th><th class="num">接收错</th><th class="num">符号错</th><th class="num">发送丢弃</th><th>网卡 / 固件</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      <div class="ibChartBox">
+        <div class="ibChartHead">
+          <div><b>同机端口历史曲线</b> <span>棕色数字=基线前历史累计，红色 (+N)=监测新增</span></div>
+          <div class="tabs" data-ibdir="${esc(n.host_id)}" role="group" aria-label="曲线方向">
+            <button type="button" data-dir="rx" aria-pressed="${ibChartDir==='rx'}">RX 接收</button>
+            <button type="button" data-dir="tx" aria-pressed="${ibChartDir==='tx'}">TX 发送</button>
+          </div>
+        </div>
+        <div id="ibHist_${esc(n.host_id)}"></div>
+        <div class="ibChartLeg">${leg}</div>
+      </div>
+    </div>`;
+  };
+
+  let out='';
+  filt.forEach((n,i)=>{
+    const open=openNode&&openNode.host_id===n.host_id;
     const pips=(n.ports||[]).map(p=>{
       const cls=p.stale||p.missing?'stale':(p.state_id!==4?'down':(p.degraded?'deg':'ok'));
       const hasHist=(p.counters?.link_downed||0)>0||(p.counters?.discards_tx||0)>0||(p.counters?.errors_rx||0)>0||(p.counters?.symbol_err||0)>0;
-      const ttl=`${p.key} · ${p.state} · ${p.rate_gbps??'—'} Gbps · RX ${p.rx_gbs!=null?p.rx_gbs.toFixed(2):'—'} / TX ${p.tx_gbs!=null?p.tx_gbs.toFixed(2):'—'} GB/s${hasHist?` · 历史掉线${p.counters.link_downed} 丢弃${p.counters.discards_tx}`:''}`;
+      const ttl=`${p.key} · ${p.state} · ${p.rate_gbps??'—'} Gbps · RX ${p.rx_gbs!=null?p.rx_gbs.toFixed(2):'—'} / TX ${p.tx_gbs!=null?p.tx_gbs.toFixed(2):'—'} GB/s${hasHist?` · 历史 掉${p.counters.link_downed}/丢${p.counters.discards_tx}`:''}`;
       return `<i class="ibPip ${cls}${hasHist?' hist':''}" title="${esc(ttl)}"></i>`;
     }).join('');
-    const badges=[];
-    if(n.stale)badges.push(`<span class="ibBadge stale">数据过期${n.stale_age_s?` ${ibFmtDur(n.stale_age_s)}`:''}</span>`);
-    else {
-      if(n.down>0)badges.push(`<span class="ibBadge bad">掉线 ${n.down}</span>`);
-      if(n.degraded>0)badges.push(`<span class="ibBadge warn">降速 ${n.degraded}</span>`);
-    }
-    if(n.new_anomalies>0&&!n.down&&!n.degraded)badges.push(`<span class="ibBadge warn">新增错/丢</span>`);
-    if(n.hist_down>0||n.hist_err>0)badges.push(`<span class="ibBadge hist">历史 掉${n.hist_down}/错丢${n.hist_err}</span>`);
-    if(!badges.length)badges.push('<span class="ibBadge ok">正常</span>');
-    let detailHtml='';
-    if(open){
-      const pMax=Math.max(0.1,...(n.ports||[]).flatMap(p=>[p.rx_gbs||0,p.tx_gbs||0]));
-      const rows=(n.ports||[]).map((p,pi)=>{
-        const col=ibPortColor(pi);
-        const stCls=p.stale||p.missing?'muted':(p.state_id!==4?'bad':(p.degraded?'warn':'ok'));
-        const rxW=p.rx_gbs!=null?Math.max(2,p.rx_gbs/pMax*100):0;
-        const txW=p.tx_gbs!=null?Math.max(2,p.tx_gbs/pMax*100):0;
-        const cntCell=(f)=>{
-          const tot=p.counters?.[f]||0, nw=p.new_since_base?.[f]||0, dl=p.deltas?.[f]||0;
-          if(tot===0)return '<span style="color:var(--sub2)">0</span>';
-          if(nw>0||dl>0)return `<span class="ibCntHi">${fmtInt(tot)}</span> <small style="color:var(--red)">(+${fmtInt(nw)})</small>`;
-          return `<span class="ibCntHist" title="监测建立基线前已存在的历史累计">${fmtInt(tot)}</span>`;
-        };
-        return `<tr>`+
-          `<td><span style="display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-weight:600"><i style="width:7px;height:7px;border-radius:2px;background:${col}"></i>${esc(p.key)}</span></td>`+
-          `<td><span class="ibStatPill ${stCls}"><i></i>${esc(p.state)}</span> <span style="color:var(--sub);font-size:10.5px">${esc(p.phys_state||'')}</span></td>`+
-          `<td class="num">${p.rate_gbps!=null?`<b${p.degraded?' style="color:var(--orange)"':''}>${fmt(p.rate_gbps,0)}</b> Gbps`:'—'}</td>`+
-          `<td class="num"><div class="ibPortFlow"><span class="ibFBar"><i style="width:${rxW.toFixed(1)}%;background:var(--teal)"></i></span><b>${p.rx_gbs!=null?p.rx_gbs.toFixed(3):'—'}</b></div></td>`+
-          `<td class="num"><div class="ibPortFlow"><span class="ibFBar"><i style="width:${txW.toFixed(1)}%;background:var(--indigo)"></i></span><b>${p.tx_gbs!=null?p.tx_gbs.toFixed(3):'—'}</b></div></td>`+
-          `<td class="num">${cntCell('link_downed')}</td>`+
-          `<td class="num">${cntCell('errors_rx')}</td>`+
-          `<td class="num">${cntCell('symbol_err')}</td>`+
-          `<td class="num">${cntCell('discards_tx')}</td>`+
-          `<td style="color:var(--sub);font-size:10.5px">${esc([p.hca_type,p.firmware].filter(Boolean).join(' · ')||'—')}</td>`+
-          `</tr>`;
-      }).join('');
-      const leg=(n.ports||[]).map((p,pi)=>`<span><i style="background:${ibPortColor(pi)}"></i>${esc(p.dev)}</span>`).join('');
-      const remapLine=(n.remaps||[]).length?`<span style="color:var(--blue);margin-left:8px">${esc(n.remaps.at(-1).text)}</span>`:'';
-      detailHtml=`<div class="ibDetail">
-        <div class="ibPortWrap"><table class="ibPortTbl">
-          <thead><tr><th>端口</th><th>状态 / 物理</th><th class="num">协商速率</th><th class="num">RX 接收 GB/s</th><th class="num">TX 发送 GB/s</th><th class="num">掉线</th><th class="num">接收错</th><th class="num">符号错</th><th class="num">发送丢弃</th><th>网卡 / 固件</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table></div>
-        <div class="ibChartBox">
-          <div class="ibChartHead">
-            <div><b>同机端口历史曲线</b> <span>node ${n.node} · ${esc(n.host_id)} · 棕色数字=基线前历史累计，红色 (+N)=监测新增${remapLine}</span></div>
-            <div class="tabs" data-ibdir="${esc(n.host_id)}" role="group" aria-label="曲线方向">
-              <button type="button" data-dir="rx" aria-pressed="${ibChartDir==='rx'}">RX 接收</button>
-              <button type="button" data-dir="tx" aria-pressed="${ibChartDir==='tx'}">TX 发送</button>
-            </div>
-          </div>
-          <div id="ibHist_${esc(n.host_id)}"></div>
-          <div class="ibChartLeg">${leg}</div>
-        </div>
-      </div>`;
-    }
-    return `<div class="ibNode${open?' open':''}" data-hid="${esc(n.host_id)}">
-      <button type="button" class="ibRowBtn" aria-expanded="${open}">
-        <div class="ibNName"><b>node ${n.node}<span class="ibHostTag">${esc(n.host_id)}</span></b><span>rank ${esc(n.ranks||'—')} · 在线 ${n.active}/${n.expected}</span></div>
-        <div class="ibStrip">${pips}</div>
-        <div class="ibRateCol">${n.rate_mode!=null?`<b>${fmt(n.rate_mode,0)} Gbps</b>`:'—'}<small>${n.stale?'抓取失败':'协商速率'}</small></div>
-        <div class="ibFlowCol"><span><em>RX</em><b class="rx">${n.rx_sum!=null?fmt(n.rx_sum,2)+' GB/s':'—'}</b></span><span><em>TX</em><b class="tx">${n.tx_sum!=null?fmt(n.tx_sum,2)+' GB/s':'—'}</b></span></div>
-        <div class="ibBadges">${badges.join('')}</div>
-        <span class="ibChev" aria-hidden="true">›</span>
-      </button>
-      ${detailHtml}
-    </div>`;
-  }).join('');
-  // Bind expand toggles & draw charts for expanded nodes
-  listEl.querySelectorAll('.ibRowBtn').forEach(btn=>{
+    let badgeHtml='';
+    if(n.stale)badgeHtml=`<span class="ibBadge stale">过期</span>`;
+    else if(n.down>0&&n.degraded>0)badgeHtml=`<span class="ibBadge bad">掉${n.down}·降${n.degraded}</span>`;
+    else if(n.down>0)badgeHtml=`<span class="ibBadge bad">掉线 ${n.down}</span>`;
+    else if(n.degraded>0)badgeHtml=`<span class="ibBadge warn">降速 ${n.degraded}</span>`;
+    else if(n.new_anomalies>0)badgeHtml=`<span class="ibBadge warn">新增错丢</span>`;
+    else if(n.hist_down>0||n.hist_err>0)badgeHtml=`<span class="ibBadge hist">历 ${n.hist_down}/${n.hist_err}</span>`;
+    else badgeHtml=`<span class="ibBadge ok">正常</span>`;
+    const clsExtra=(n.stale?' isStale':'')+(n.down>0?' hasDown':(n.degraded>0||n.new_anomalies>0?' hasDeg':''));
+    const tileTip=`node ${n.node} · ${n.host_id} · rank ${n.ranks||'—'} · 在线 ${n.active}/${n.expected} · ${n.rate_mode??'—'} Gbps · RX ${n.rx_sum!=null?n.rx_sum.toFixed(2):'—'} / TX ${n.tx_sum!=null?n.tx_sum.toFixed(2):'—'} GB/s`;
+    out+=`<button type="button" class="ibTile${open?' open':''}${clsExtra}" data-hid="${esc(n.host_id)}" aria-expanded="${open}" title="${esc(tileTip)}">`+
+      `<div class="ibTTop"><b>node ${n.node}<small>r${esc((n.ranks||'').replace('–','-'))}</small></b>${badgeHtml}</div>`+
+      `<div class="ibStrip">${pips}</div>`+
+      `<div class="ibTBot"><span class="ibTFlow"><span class="rx">↓${n.rx_sum!=null?fmt(n.rx_sum,1):'—'}</span><span class="tx">↑${n.tx_sum!=null?fmt(n.tx_sum,1):'—'}<em>GB/s</em></span></span><span class="ibTRate">${n.rate_mode!=null?`${fmt(n.rate_mode,0)}G`:'—'}</span></div>`+
+      `</button>`;
+    if(i===drawerAfter&&openNode)out+=buildDrawer(openNode);
+  });
+  listEl.innerHTML=out;
+
+  listEl.querySelectorAll('.ibTile').forEach(btn=>{
     btn.addEventListener('click',()=>{
-      const hid=btn.closest('.ibNode').dataset.hid;
-      if(ibExpanded.has(hid))ibExpanded.delete(hid);else ibExpanded.add(hid);
+      const hid=btn.dataset.hid;
+      if(ibExpanded.has(hid)){ibExpanded.clear();}else{ibExpanded.clear();ibExpanded.add(hid);}
       renderIB();
     });
   });
+  const closeBtn=$('#ibCloseDrawer');
+  if(closeBtn)closeBtn.addEventListener('click',()=>{ibExpanded.clear();renderIB()});
   listEl.querySelectorAll('[data-ibdir] button').forEach(b=>{
     b.addEventListener('click',()=>{ibChartDir=b.dataset.dir;renderIB()});
   });
-  filt.filter(n=>ibExpanded.has(n.host_id)).forEach(n=>{
-    ibDrawHistory(document.getElementById('ibHist_'+n.host_id),n,ibChartDir);
-  });
+  if(openNode){
+    ibDrawHistory(document.getElementById('ibHist_'+openNode.host_id),openNode,ibChartDir);
+  }
 }
 async function loadIB(){
   if(ibLoading)return;
