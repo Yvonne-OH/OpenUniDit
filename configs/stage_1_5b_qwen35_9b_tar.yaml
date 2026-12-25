@@ -9,7 +9,7 @@ distributed:
   prescale_gradients: true
   zero_optimization:
     reduce_scatter: false
-    overlap_comm: true
+    overlap_comm: false
     reduce_bucket_size: 256000000
     allgather_bucket_size: 500000000
   config: configs/zero2_qwen35_9b_dense_160.json
@@ -554,7 +554,7 @@ training:
   cpu_cfg_dropout: true
   sort_microbatches_by_cost: true
   prefetch_sorted_first: true  # 跨步预取按成本排序后的首个微批，保持原始采样顺序
-  qwen_launch_thread: false  # 可选独立线程发射已分词的 Qwen 预取，需开启排序及精确首批预取
+  qwen_launch_thread: true  # 可选独立线程发射已分词的 Qwen 预取，需开启排序及精确首批预取
   prefetch_text_encoding: true  # 在当前微批反向传播时编码下一批文本
   num_workers: 2
   ready_data_pipeline: true

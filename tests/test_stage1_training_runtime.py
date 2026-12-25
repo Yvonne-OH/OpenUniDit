@@ -119,6 +119,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(cfg["distributed"]["cuda_device_max_connections"], 8)
         for key in ("cpu_cfg_dropout", "prefetch_text_encoding", "prefetch_sorted_first", "sort_microbatches_by_cost"):
             self.assertIs(cfg["training"][key], True)
+        self.assertIs(cfg["training"]["qwen_launch_thread"], True)
         for size in (16, 256):
             ds = ns["build_deepspeed_config"](cfg, size)
             self.assertIs(cfg["model"]["packed_dit"], True)
@@ -134,7 +135,7 @@ class RuntimeTests(unittest.TestCase):
             zero = ds["zero_optimization"]
             self.assertEqual(zero["stage"], 2)
             self.assertIs(zero["reduce_scatter"], False)
-            self.assertIs(zero["overlap_comm"], True)
+            self.assertIs(zero["overlap_comm"], False)
             self.assertEqual(zero["reduce_bucket_size"], 256000000)
 
     def test_prefetch_sorted_first_and_skip(self):
