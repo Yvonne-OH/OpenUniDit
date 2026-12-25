@@ -1479,7 +1479,7 @@ def main():
                 print("probe fail:",type(e).__name__)
         try:
             import ib_collector
-            ib_collector.collect_ib(job, jm, DATA_DIR)
+            ib_collector.collect_ib(job, jm, DATA_DIR, jdir=jdir)
         except Exception as e:
             print("ib collect fail:", type(e).__name__, e)
     history = (cluster.get("probe") or {}).get("history") or cached

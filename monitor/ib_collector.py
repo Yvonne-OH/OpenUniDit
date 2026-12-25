@@ -40,11 +40,14 @@ PHYS_STATE_NAMES = {
 }
 
 HISTORY_KEEP = 90          # per-port samples (~90 min at 60s cadence)
-EVENTS_KEEP = 120          # recent anomaly/recovery/info events
+REAL_EVENTS_KEEP = 40      # keep recent non-info (event/recovered) entries separately from remaps
+INFO_EVENTS_KEEP = 80      # keep recent remap/card_swap entries without evicting real alerts
 MIN_INTERVAL_S = 45        # throttle against accidental back-to-back calls
 MAX_DT_S = 600             # re-baseline RX/TX if gap > 10 min
 STALE_HOST_S = 180         # mark host stale if last good scrape older than 3 min
+STALE_GUARD_S = 180        # Guard local heartbeat freshness window (seconds)
 DEFAULT_STATE_PATH = "/root/train-monitor/ib_state.json"
+GUARD_BAD_RE = re.compile(r"^(?:mlx5_[0-7]:1/(?:down|rate|layer|missing)|unstable|repeated|port_error)$")
 
 IB_METRIC_RE = re.compile(
     r"^(node_infiniband_(?:state_id|physical_state_id|rate_bytes_per_second|"
@@ -178,15 +181,115 @@ def _dev_sort_key(key):
     return (int(m.group(1)) if m else 999, int(port) if port.isdigit() else 0, key)
 
 
+def _trim_events(events):
+    """Preserve all active alerts and separate real events from remap bursts."""
+    active, real, info = [], [], []
+    for ev in events:
+        st = ev.get("status")
+        if st == "active":
+            active.append(ev)
+        elif st in ("event", "recovered"):
+            real.append(ev)
+        else:
+            info.append(ev)
+    key_fn = lambda e: (e.get("start_ts") or 0, e.get("id") or 0)
+    active.sort(key=key_fn, reverse=True)
+    real.sort(key=key_fn, reverse=True)
+    info.sort(key=key_fn, reverse=True)
+    return active + real[:REAL_EVENTS_KEEP] + info[:INFO_EVENTS_KEEP]
+
+
 def _open_event(state, ev):
     seq = state.get("event_seq", 0) + 1
     state["event_seq"] = seq
     ev["id"] = seq
     events = state.setdefault("events", [])
     events.insert(0, ev)
-    if len(events) > EVENTS_KEEP:
-        del events[EVENTS_KEEP:]
+    state["events"] = _trim_events(events)
     return ev
+
+
+def _read_guard_heartbeats(jdir, now):
+    """Read-only same-session Guard per-pod local check heartbeats (IP-free)."""
+    empty_sum = {"available": False, "same_session": False, "fresh_nodes": 0, "total_nodes": 0, "pass_nodes": 0, "bad_nodes": 0}
+    if not jdir:
+        return {}, empty_sum
+    try:
+        jdir = os.path.abspath(str(jdir))
+        jname = os.path.basename(jdir)
+        base = re.sub(r"-ibg[0-9a-f]{10}r[1-6](?=-master-0_)", "", jname)
+        gdir = os.path.join(os.path.dirname(jdir), ".ib-guard", base)
+        cpath = os.path.join(gdir, "control.json")
+        if not os.path.isfile(cpath):
+            return {}, empty_sum
+        ctrl = _load_json(cpath, None)
+        if not isinstance(ctrl, dict):
+            return {}, empty_sum
+        if ctrl.get("log") != jname:
+            return {}, {**empty_sum, "reason": "session_mismatch"}
+        epoch = ctrl.get("epoch")
+        phase = ctrl.get("phase")
+        ctime = ctrl.get("time")
+        if not isinstance(epoch, str) or not epoch or not isinstance(phase, str):
+            return {}, empty_sum
+        if not isinstance(ctime, (int, float)) or not (0 <= now - ctime <= STALE_GUARD_S + 30):
+            return {}, {**empty_sum, "same_session": True, "reason": "stale_control", "observed_bjt": fmt_bjt(ctime) if isinstance(ctime, (int, float)) else None}
+        active = ctrl.get("active")
+        if not isinstance(active, list) or not all(isinstance(x, int) for x in active):
+            total = int(ctrl.get("total") or 0)
+            active = list(range(total))
+        by_pod = {}
+        pass_n = bad_n = 0
+        for pidx in active:
+            ppath = os.path.join(gdir, f"pod-{pidx}.json")
+            if not os.path.isfile(ppath):
+                continue
+            pod = _load_json(ppath, None)
+            if not isinstance(pod, dict):
+                continue
+            if pod.get("epoch") != epoch or pod.get("phase") != phase:
+                continue
+            ptime = pod.get("time")
+            if not isinstance(ptime, (int, float)) or not (0 <= now - ptime <= STALE_GUARD_S):
+                continue
+            raw_bad = pod.get("bad") if isinstance(pod.get("bad"), list) else []
+            safe_bad = [x for x in raw_bad if isinstance(x, str) and GUARD_BAD_RE.match(x)]
+            fault = bool(pod.get("fault"))
+            fatal = bool(pod.get("fatal"))
+            good = pod.get("good")
+            good_i = int(good) if isinstance(good, (int, float)) and good >= 0 else 0
+            is_bad = bool(safe_bad) or fault or fatal
+            if is_bad:
+                bad_n += 1
+            else:
+                pass_n += 1
+            by_pod[pidx] = {
+                "fresh": True,
+                "pod_idx": pidx,
+                "checked_at": round(ptime, 1),
+                "checked_bjt": fmt_bjt(ptime),
+                "age_s": round(max(0.0, now - ptime), 1),
+                "good": good_i,
+                "bad": safe_bad,
+                "fault": fault,
+                "fatal": fatal,
+                "phase": phase,
+            }
+        summary = {
+            "available": bool(by_pod),
+            "same_session": True,
+            "phase": phase,
+            "total_nodes": len(active),
+            "fresh_nodes": len(by_pod),
+            "pass_nodes": pass_n,
+            "bad_nodes": bad_n,
+            "epoch_tag": epoch[:8],
+            "observed_at": round(ctime, 1),
+            "observed_bjt": fmt_bjt(ctime),
+        }
+        return by_pod, summary
+    except Exception:
+        return {}, empty_sum
 
 
 def _find_event(state, eid):
@@ -208,7 +311,7 @@ def _expected_rate(all_port_maps):
     return rates.most_common(1)[0][0]
 
 
-def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gpus_per_node=8):
+def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gpus_per_node=8, jdir=None):
     """Scrape IB ports across Running pods and atomically publish data/ib.json."""
     out_path = os.path.join(data_dir, "ib.json")
     now = time.time()
@@ -257,18 +360,24 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
 
     job_alias = jm.get("alias") or jm.get("name") or ""
     expected_rate = _expected_rate([r[3] for r in results if r[3]])
+    guard_by_pod, guard_summary = _read_guard_heartbeats(jdir, now)
+    stale_host_info = {}  # host_id -> last_ok_bjt for tagging frozen active events
 
     pub_nodes = []
     total_expected_ports = 0
     total_active_ports = 0
     total_down_ports = 0
     total_degraded_ports = 0
+    total_full_rate_ports = 0
+    total_rate_unknown_ports = 0
     total_stale_ports = 0
     total_missing_ports = 0
     total_excluded = 0
     total_rx = 0.0
     total_tx = 0.0
     rx_covered = 0
+    rx_vals = []
+    tx_vals = []
     hosts_ok = 0
     hosts_stale = 0
     active_anomaly_count = 0
@@ -281,7 +390,11 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
 
     for idx, host, ts, raw_ports, excluded, err in results:
         hid = _opaque_host_id(state["salt"], host)
-        ranks = _node_ranks(idx, gpus_per_node)
+        members = jm.get("guard_nodes")
+        if members:
+            ranks = _node_ranks(members.index(idx), gpus_per_node) if idx in members else "未加入"
+        else:
+            ranks = _node_ranks(idx, gpus_per_node)
         hstate = state["hosts"].setdefault(host, {
             "host_id": hid,
             "ports": {},
@@ -305,30 +418,73 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
         hstate["last_ranks"] = ranks
 
         if raw_ports is None:
-            # Scrape failed: keep last known ports marked stale
+            # Scrape failed: current state/rate/flow/counters are UNKNOWN; retain old values only under last_valid.
             hosts_stale += 1
-            hstate["last_err"] = err
+            safe_err = re.sub(r"[^A-Za-z0-9_.-]", "", str(err or "Error"))[:40] or "Error"
+            hstate["last_err"] = safe_err
             last_ok = hstate.get("last_ok_at")
+            last_ok_bjt = fmt_bjt(last_ok)
             stale_age = round(now - last_ok, 1) if last_ok else None
+            fail_since = hstate.get("fail_since") or now
+            hstate["fail_since"] = fail_since
+            fail_dur = int(max(0, now - fail_since))
+            stale_host_info[hid] = last_ok_bjt
+
             pstate_map = hstate.get("ports", {})
             keys = sorted(pstate_map.keys(), key=_dev_sort_key)
+            port_cnt = len(keys) or 8
+            fail_ev_id = hstate.get("fail_event_id")
+            fail_ev = _find_event(state, fail_ev_id) if fail_ev_id else None
+            fail_detail = (
+                f"采集失败（{safe_err}）· {port_cnt} 口未知"
+                + (f" · 末次有效 {last_ok_bjt[5:]}" if last_ok_bjt else " · 无有效采样")
+            )
+            if fail_ev and fail_ev.get("status") == "active":
+                fail_ev["node"] = idx
+                fail_ev["ranks"] = ranks
+                fail_ev["duration_s"] = fail_dur
+                fail_ev["last_ok_bjt"] = last_ok_bjt
+                fail_ev["detail"] = fail_detail
+            else:
+                ev = _open_event(state, {
+                    "host_id": hid, "node": idx, "ranks": ranks, "port": "整机采集",
+                    "kind": "scrape_fail", "severity": "warn", "status": "active",
+                    "start_ts": fail_since, "start_bjt": fmt_bjt(fail_since),
+                    "end_ts": None, "end_bjt": None, "duration_s": fail_dur,
+                    "last_ok_bjt": last_ok_bjt,
+                    "detail": fail_detail,
+                })
+                hstate["fail_event_id"] = ev["id"]
+
             node_ports = []
             for k in keys:
                 ps = pstate_map[k]
                 total_expected_ports += 1
                 total_stale_ports += 1
-                node_ports.append({
-                    "key": k, "dev": ps.get("device", k.split(":")[0]), "port": ps.get("port", "1"),
-                    "state_id": ps.get("state_id"), "state": "Stale",
-                    "phys_state_id": ps.get("phys_state_id"), "phys_state": PHYS_STATE_NAMES.get(ps.get("phys_state_id"), "未知"),
-                    "rate_gbps": ps.get("rate_gbps"), "rx_gbs": None, "tx_gbs": None,
-                    "degraded": False, "stale": True, "missing": False,
-                    "hca_type": ps.get("hca_type", ""), "firmware": ps.get("firmware", ""),
+                lv_ts = ps.get("ts")
+                last_valid = {
+                    "ts": round(lv_ts, 1) if lv_ts else None,
+                    "bjt": fmt_bjt(lv_ts),
+                    "state_id": ps.get("state_id"),
+                    "state": STATE_NAMES.get(ps.get("state_id"), "未知"),
+                    "phys_state_id": ps.get("phys_state_id"),
+                    "phys_state": PHYS_STATE_NAMES.get(ps.get("phys_state_id"), "未知"),
+                    "rate_gbps": ps.get("rate_gbps"),
                     "counters": {f: ps.get(f, 0) for f, _, _ in COUNTER_FIELDS},
-                    "deltas": {f: 0 for f, _, _ in COUNTER_FIELDS},
                     "baselines": {f: ps.get("base_" + f, 0) for f, _, _ in COUNTER_FIELDS},
                     "new_since_base": {f: max(0, ps.get(f, 0) - ps.get("base_" + f, 0)) for f, _, _ in COUNTER_FIELDS},
                     "anomalies": list((ps.get("active") or {}).keys()),
+                }
+                node_ports.append({
+                    "key": k, "dev": ps.get("device", k.split(":")[0]), "port": ps.get("port", "1"),
+                    "state_id": None, "state": "Unknown",
+                    "phys_state_id": None, "phys_state": "未知",
+                    "rate_gbps": None, "rx_gbs": None, "tx_gbs": None,
+                    "degraded": False, "stale": True, "missing": False,
+                    "hca_type": ps.get("hca_type", ""), "firmware": ps.get("firmware", ""),
+                    "counters": None, "deltas": None, "baselines": None, "new_since_base": None,
+                    "anomalies": [],
+                    "last_valid": last_valid,
                     "history": ps.get("history", [])[-HISTORY_KEEP:],
                 })
             if not keys:
@@ -337,20 +493,38 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             pub_nodes.append({
                 "node": idx, "ranks": ranks, "host_id": hid,
                 "stale": True, "missing": not bool(keys),
-                "stale_age_s": stale_age, "err": err,
-                "last_ok_bjt": fmt_bjt(last_ok),
+                "stale_age_s": stale_age, "err": safe_err,
+                "last_ok_bjt": last_ok_bjt,
+                "scrape_fail_since_bjt": fmt_bjt(fail_since),
+                "scrape_fail_duration_s": fail_dur,
                 "remaps": hstate.get("remaps", [])[-3:],
-                "expected": len(keys) or 8, "active": 0, "down": 0, "degraded": 0,
-                "stale_ports": len(keys) or 8, "excluded_count": hstate.get("excluded_count", 0),
+                "expected": port_cnt, "active": 0, "down": 0, "degraded": 0,
+                "stale_ports": port_cnt, "excluded_count": hstate.get("excluded_count", 0),
                 "rx_sum": None, "tx_sum": None, "rate_mode": None,
                 "hist_down": sum(1 for ps in pstate_map.values() if ps.get("link_downed", 0) > 0),
                 "hist_err": sum(1 for ps in pstate_map.values() if (ps.get("errors_rx", 0) + ps.get("symbol_err", 0) + ps.get("discards_tx", 0)) > 0),
+                "has_last_valid_anomaly": any(bool(ps.get("active")) for ps in pstate_map.values()),
                 "new_anomalies": 0,
+                "guard_local_check": guard_by_pod.get(idx),
                 "ports": node_ports,
             })
             continue
 
-        # Good scrape
+        # Good scrape — recover any open scrape_fail event for this host
+        if hstate.get("fail_event_id") or hstate.get("fail_since"):
+            old_fid = hstate.pop("fail_event_id", None)
+            old_since = hstate.pop("fail_since", None)
+            fev = _find_event(state, old_fid) if old_fid else None
+            if fev and fev.get("status") == "active":
+                fev["status"] = "recovered"
+                fev["end_ts"] = ts
+                fev["end_bjt"] = fmt_bjt(ts)
+                fev["duration_s"] = int(max(0, ts - (fev.get("start_ts") or old_since or ts)))
+                fev["node"] = idx
+                fev["ranks"] = ranks
+                prev_err = hstate.get("last_err") or "采集失败"
+                prev_ok = fmt_bjt(hstate.get("last_ok_at"))
+                fev["detail"] = f"宿主机 IB 指标采集已恢复（此前中断原因 {prev_err}" + (f"，中断前末次有效 {prev_ok}" if prev_ok else "") + "）"
         hosts_ok += 1
         hstate["last_ok_at"] = ts
         hstate["last_err"] = None
@@ -511,6 +685,10 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             if sid == 4:
                 total_active_ports += 1
                 n_active += 1
+                if rate is None:
+                    total_rate_unknown_ports += 1
+                elif rate >= expected_rate - 0.5:
+                    total_full_rate_ports += 1
             else:
                 total_down_ports += 1
                 n_down += 1
@@ -523,6 +701,8 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
                 total_rx += rx_gbs
                 total_tx += tx_gbs
                 rx_covered += 1
+                rx_vals.append(rx_gbs)
+                tx_vals.append(tx_gbs)
                 n_rx += rx_gbs
                 n_tx += tx_gbs
                 n_rx_ok += 1
@@ -569,12 +749,26 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
             "rate_mode": Counter(n_rates).most_common(1)[0][0] if n_rates else None,
             "hist_down": n_hist_down, "hist_err": n_hist_err,
             "new_anomalies": n_new_anom,
+            "guard_local_check": guard_by_pod.get(idx),
             "ports": node_ports,
         })
 
+    # Trim state events without evicting active/real alerts; tag frozen port events on stale hosts
+    state["events"] = _trim_events(state.get("events", []))
+    pub_events = []
+    for ev in state["events"]:
+        pev = dict(ev)
+        if pev.get("status") == "active" and pev.get("kind") != "scrape_fail" and pev.get("host_id") in stale_host_info:
+            pev["host_stale"] = True
+            pev["last_ok_bjt"] = stale_host_info[pev["host_id"]]
+        pub_events.append(pev)
+
     # Compute overall summary
+    ports_known = total_active_ports + total_down_ports
+    ports_unknown = total_stale_ports + total_missing_ports
+    coverage_complete = (hosts_stale == 0 and ports_unknown == 0 and total_expected_ports > 0)
     out = {
-        "version": 1,
+        "version": 2,
         "generated_at": round(now, 1),
         "generated_bjt": fmt_bjt(now),
         "started_at": round(state["started_at"], 1),
@@ -582,26 +776,38 @@ def collect_ib(job, jm, data_dir, state_path=DEFAULT_STATE_PATH, force=False, gp
         "samples": samples_n,
         "job_alias": job_alias,
         "expected_rate_gbps": expected_rate,
+        "guard_summary": guard_summary,
         "summary": {
             "hosts_expected": len(rows),
             "hosts_ok": hosts_ok,
             "hosts_stale": hosts_stale,
             "ports_expected": total_expected_ports,
+            "ports_known": ports_known,
+            "ports_unknown": ports_unknown,
             "ports_active": total_active_ports,
+            "ports_full_rate": total_full_rate_ports,
+            "ports_rate_unknown": total_rate_unknown_ports,
             "ports_down": total_down_ports,
             "ports_degraded": total_degraded_ports,
             "ports_stale": total_stale_ports,
             "ports_missing": total_missing_ports,
             "ports_excluded": total_excluded,
+            "coverage_complete": coverage_complete,
             "active_anomalies": active_anomaly_count,
             "new_err_ports": new_err_ports,
             "hist_down_ports": hist_down_ports,
             "hist_err_ports": hist_err_ports,
             "rx_total_gbs": round(total_rx, 2) if rx_covered else None,
             "tx_total_gbs": round(total_tx, 2) if rx_covered else None,
+            "rx_min_gbs": round(min(rx_vals), 3) if rx_vals else None,
+            "rx_max_gbs": round(max(rx_vals), 3) if rx_vals else None,
+            "rx_avg_gbs": round(sum(rx_vals) / len(rx_vals), 3) if rx_vals else None,
+            "tx_min_gbs": round(min(tx_vals), 3) if tx_vals else None,
+            "tx_max_gbs": round(max(tx_vals), 3) if tx_vals else None,
+            "tx_avg_gbs": round(sum(tx_vals) / len(tx_vals), 3) if tx_vals else None,
             "rate_covered_ports": rx_covered,
         },
-        "events": state.get("events", [])[:80],
+        "events": pub_events,
         "nodes": pub_nodes,
     }
 
@@ -627,7 +833,7 @@ if __name__ == "__main__":
     jm = U.job_meta(jdir)
     job = U.running_job(jm["name"])
     force = "--force" in sys.argv
-    res = collect_ib(job, jm, U.DATA_DIR, force=force)
+    res = collect_ib(job, jm, U.DATA_DIR, force=force, jdir=jdir)
     s = res["summary"]
     print(f"OK {res['generated_bjt']} job={res['job_alias']} hosts={s['hosts_ok']}/{s['hosts_expected']} "
           f"ports={s['ports_active']}/{s['ports_expected']} excl={s['ports_excluded']} "
