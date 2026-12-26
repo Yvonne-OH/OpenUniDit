@@ -1041,15 +1041,16 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
 /* 数据分布（仿参考图：居中紧凑双栏 + 统一单位 + 真实消费样本总量） */
 #s-data{scroll-margin-top:72px}
 #ddCard{padding:20px 24px 16px}
-.ddTabs{display:flex;align-items:center;gap:4px;overflow-x:auto;padding:0 2px 14px;margin-bottom:18px;border-bottom:1px solid var(--line2);scrollbar-width:thin}
-.ddTab{appearance:none;border:0;background:transparent;color:var(--sub);font:inherit;font-size:13px;font-weight:500;padding:7px 14px;border-radius:10px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:background .15s ease,color .15s ease}
+.ddTabs{display:flex;align-items:center;gap:2px;overflow-x:auto;padding:0 0 13px;margin-bottom:18px;border-bottom:1px solid var(--line2);scrollbar-width:none;-ms-overflow-style:none}
+.ddTabs::-webkit-scrollbar{display:none}
+.ddTab{appearance:none;border:0;background:transparent;color:var(--sub);font:inherit;font-size:12.5px;font-weight:500;padding:6px 10.5px;border-radius:9px;cursor:pointer;white-space:nowrap;flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;transition:background .15s ease,color .15s ease}
 .ddTab:hover{color:var(--ink);background:var(--line2)}
 .ddTab[aria-selected=true]{background:#eef4ff;color:#1d4ed8;font-weight:650}
 :root[data-theme=dark] .ddTab[aria-selected=true]{background:rgba(64,156,255,.18);color:#6eb6ff}
 .ddTab .ddLiveDot{width:6px;height:6px;border-radius:50%;background:var(--greenb);flex:none}
-.ddBody{max-width:860px;margin:4px auto 8px;display:grid;grid-template-columns:332px minmax(340px,430px);gap:32px 56px;align-items:center;justify-content:center}
+.ddBody{max-width:868px;margin:4px auto 8px;display:grid;grid-template-columns:346px minmax(340px,430px);gap:32px 54px;align-items:center;justify-content:center}
 .ddDonutWrap{display:flex;align-items:center;justify-content:center;padding:4px 0}
-.ddDonutWrap svg{width:100%;max-width:332px;height:auto;overflow:visible;font-family:var(--font);display:block}
+.ddDonutWrap svg{width:100%;max-width:346px;height:auto;overflow:visible;font-family:var(--font);display:block}
 .ddSlice{cursor:pointer;transition:transform .18s cubic-bezier(.2,.7,.2,1),opacity .16s ease;transform-origin:170px 170px}
 .ddSlice.isDim{opacity:.32}
 .ddSlice.isOn{transform:scale(1.03)}
@@ -5644,17 +5645,17 @@ function renderDataDist(){
     const ioTxt=cur.io_start!=null?`step ${fmtInt(cur.io_start)}–${fmtInt(cur.io_end)}`:'—';
     let leftTxt='';
     if(cur.id==='all'){
-      const ovWan=cur.overlap_samples?`含断点回退重跑 ${ddFmtWan(cur.overlap_samples,0)}`:'';
-      const shWan=cur.short_runs_count?`另 ${cur.short_runs_count} 次无验证点短跑 ${ddFmtWan(cur.short_runs_samples||0,0)}`:'';
-      const extra=[ovWan,shWan].filter(Boolean).join('；');
-      leftTxt=`${d.num_runs} 批实耗累计 ${ddFmtWan(total,1)}${extra?'（'+extra+'）':''} · 占比按 ${fmtInt(cur.caption_total||0)} 条抽样 caption 分批加权估算`;
+      const ovWan=cur.overlap_samples?`含重跑 ${ddFmtWan(cur.overlap_samples,0)}`:'';
+      const shWan=cur.short_runs_count?`另 ${cur.short_runs_count} 次短跑 ${ddFmtWan(cur.short_runs_samples||0,0)}`:'';
+      const extra=[ovWan,shWan].filter(Boolean).join(' · ');
+      leftTxt=`${d.num_runs} 批累计 ${ddFmtWan(total,1)}${extra?'（'+extra+'）':''} · ${fmtInt(cur.caption_total||0)} 条抽样 caption 加权`;
     }else{
       const tag=cur.current?'当前主训 · ':(cur.start_bjt?`始于 ${esc(cur.start_bjt.slice(5,16))} · `:'');
       const srcTxt=(cur.bos_samples||cur.pfs_samples)?`（BOS ${ddFmtWan(cur.bos_samples||0,1)} + PFS ${ddFmtWan(cur.pfs_samples||0,1)}）`:'';
-      leftTxt=`${tag}${ioTxt} 实耗 ${ddFmtWan(total,rowDecimals)}${srcTxt} · 占比按 ${fmtInt(cur.caption_total||0)} 条抽样 caption 估算`;
+      leftTxt=`${tag}${ioTxt} 实耗 ${ddFmtWan(total,rowDecimals)}${srcTxt} · ${fmtInt(cur.caption_total||0)} 条抽样 caption`;
     }
     footEl.hidden=false;
-    footEl.innerHTML=`<span>${leftTxt}</span><span>EN ${enPct}% / ZH ${zhPct}% · 均值 ${cur.avg_len||'—'} 字符 · 更新于 ${esc((d.generated_bjt||'').slice(11)||'—')}</span>`;
+    footEl.innerHTML=`<span>${leftTxt}</span><span>EN ${enPct}% / ZH ${zhPct}% · ${esc((d.generated_bjt||'').slice(11)||'—')}</span>`;
   }
 }
 async function loadDataDist(){
