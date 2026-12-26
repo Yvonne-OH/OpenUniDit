@@ -5488,7 +5488,7 @@ function renderMascot(){
 
 
 /* 数据分布（基于 caption 自动分类，支持 整体 / 各次训练 切换） */
-let DD_DATA=null, ddTab='all', ddActiveCat=null, ddLoading=false;
+var DD_DATA=null, ddTab='all', ddActiveCat=null, ddLoading=false;
 function ddFmtCount(n){
   if(n>=10000)return {big:(n/10000).toFixed(2),unit:'万条',inline:(n/10000).toFixed(2)+' 万条'};
   return {big:fmtInt(n),unit:'条',inline:fmtInt(n)+' 条'};
