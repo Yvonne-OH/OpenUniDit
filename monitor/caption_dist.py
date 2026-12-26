@@ -22,20 +22,20 @@ DEFAULT_EXP_DIR = "/home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1
 # Version tag to invalidate per-step cache when taxonomy/rules change
 RULES_VERSION = 1
 
-# Palette inspired by reference donut chart (high legibility on both light & dark)
+# Harmonized editorial palette inspired by reference donut chart (high legibility on both light & dark)
 CATEGORIES = [
-    ("portrait", "人物肖像与日常", "#3b66cc"),
-    ("fashion",  "服饰穿搭与时尚", "#8f44ad"),
-    ("product",  "产品电商与静物", "#0f8b7a"),
-    ("arch",     "建筑室内与街景", "#5f7085"),
-    ("text",     "文字排版与海报", "#c4427f"),
-    ("nature",   "自然风光与植物", "#5f8527"),
-    ("food",     "美食饮品与餐饮", "#d95f43"),
-    ("vehicle",  "交通工具与机械", "#b86b00"),
-    ("ui",       "UI 界面与图表",  "#1f90b8"),
-    ("art",      "艺术插画与动漫", "#6c48c5"),
-    ("animal",   "动物与生物",     "#7a5543"),
-    ("other",    "其他场景",       "#8a94a6"),
+    ("portrait", "人物肖像与日常", "#4a6fd6"),
+    ("fashion",  "服饰穿搭与时尚", "#8c52ad"),
+    ("product",  "产品电商与静物", "#198276"),
+    ("arch",     "建筑室内与街景", "#6e7b8d"),
+    ("text",     "文字排版与海报", "#b84a83"),
+    ("nature",   "自然风光与植物", "#5e8034"),
+    ("food",     "美食饮品与餐饮", "#c95d47"),
+    ("vehicle",  "交通工具与机械", "#b36a1a"),
+    ("ui",       "UI 界面与图表",  "#2a8bb0"),
+    ("art",      "艺术插画与动漫", "#6954b5"),
+    ("animal",   "动物与生物",     "#7e5b47"),
+    ("other",    "其他场景",       "#8c96a5"),
 ]
 CAT_IDS = [c[0] for c in CATEGORIES]
 
@@ -217,8 +217,20 @@ def _short_run_label(dir_name):
     return dir_name[:12]
 
 
+def _extract_data_io(text):
+    """Extract (step, json_dict) pairs from DATA_IO log lines."""
+    out = []
+    for m in re.finditer(r"DATA_IO step=(\d+)\b[^\n{]*(\{[^\n]+)", text):
+        try:
+            d = json.loads(m.group(2))
+            out.append((int(m.group(1)), d))
+        except (ValueError, TypeError):
+            pass
+    return out
+
+
 def _discover_runs(exp_dir):
-    """Parse real training runs & step ranges from logs/multi_pretrain-*master-0_23456/train.log."""
+    """Parse real training runs, step ranges, and exact consumed samples from train.log."""
     logs = Path(exp_dir) / "logs"
     if not logs.is_dir():
         return []
@@ -230,23 +242,50 @@ def _discover_runs(exp_dir):
         try:
             sz = tl.stat().st_size
             with tl.open("rb") as f:
-                head = f.read(65536).decode("utf-8", errors="replace")
-                if sz > 65536:
-                    f.seek(max(65536, sz - 65536))
+                head = f.read(300_000).decode("utf-8", errors="replace")
+                if sz > 300_000:
+                    f.seek(max(300_000, sz - 500_000))
                     tail = f.read().decode("utf-8", errors="replace")
                 else:
                     tail = head
         except OSError:
             continue
-        m0 = re.search(r"DATA_IO step=(\d+)", head)
-        m1 = re.findall(r"DATA_IO step=(\d+)", tail)
-        if not (m0 or m1):
+        h_io = _extract_data_io(head)
+        t_io = _extract_data_io(tail)
+        if not h_io and not t_io:
             continue
-        s0 = int(m0.group(1)) if m0 else int(m1[-1])
-        s1 = int(m1[-1]) if m1 else s0
+        s0 = h_io[0][0] if h_io else t_io[0][0]
+        s1, d1 = t_io[-1] if t_io else h_io[-1]
         starts = re.findall(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+.*?distributed world_size=(\d+)", head)
         start_bjt = starts[-1][0] if starts else ""
         world = int(starts[-1][1]) if starts else None
+
+        # Exact cumulative consumed training samples for this run from DATA_IO JSON
+        bos = d1.get("global_run_bos_samples")
+        pfs = d1.get("global_run_pfs_samples")
+        unk = d1.get("global_run_unknown_samples")
+        sbos = d1.get("global_step_bos_samples")
+        spfs = d1.get("global_step_pfs_samples")
+        sunk = d1.get("global_step_unknown_samples")
+        per_step = (
+            int(sbos or 0) + int(spfs or 0) + int(sunk or 0)
+            if sbos is not None or spfs is not None else None
+        )
+        if bos is not None or pfs is not None:
+            bos_n = int(bos or 0)
+            pfs_n = int(pfs or 0)
+            unk_n = int(unk or 0)
+            real_samples = bos_n + pfs_n + unk_n
+            samples_source = "data_io_exact"
+        elif per_step:
+            bos_n = pfs_n = unk_n = 0
+            real_samples = max(1, max(s0, s1) - s0 + 1) * per_step
+            samples_source = "step_estimate"
+        else:
+            bos_n = pfs_n = unk_n = 0
+            real_samples = 0
+            samples_source = "unavailable"
+
         runs.append({
             "id": re.sub(r"-ibg[0-9a-f]{10}r\d+-master-0_23456$|-master-0_23456$", "", p.name),
             "label": _short_run_label(p.name),
@@ -254,11 +293,51 @@ def _discover_runs(exp_dir):
             "world_size": world,
             "io_start": s0,
             "io_end": max(s0, s1),
+            "per_step_samples": per_step,
+            "real_samples": real_samples,
+            "bos_samples": bos_n,
+            "pfs_samples": pfs_n,
+            "unknown_samples": unk_n,
+            "samples_source": samples_source,
             "mtime": int(p.stat().st_mtime),
         })
     # Sort chronologically so later restarts win overlapping resume steps
     runs.sort(key=lambda r: (r["start_bjt"], r["mtime"]))
     return runs
+
+
+def _compute_dedup_chain_samples(runs):
+    """Non-overlapping sample count along the latest winning run for each step 1..max_step."""
+    if not runs:
+        return 0
+    # Build step -> per_step_samples map by chronological overwrite
+    intervals = []
+    max_s = 0
+    for r in runs:
+        ps = r.get("per_step_samples")
+        if not ps:
+            span = max(1, r["io_end"] - r["io_start"] + 1)
+            ps = (r.get("real_samples") or 0) / span
+        if ps > 0:
+            intervals.append((r["io_start"], r["io_end"], ps))
+            if r["io_end"] > max_s:
+                max_s = r["io_end"]
+    if not intervals:
+        return 0
+    # Sweep unique interval boundaries cleanly in O(R^2) where R < 50
+    pts = sorted({s for a, b, _ in intervals for s in (a, b + 1)})
+    total = 0.0
+    for i in range(len(pts) - 1):
+        lo, hi = pts[i], pts[i + 1] - 1
+        if lo > hi:
+            continue
+        owner_ps = 0.0
+        for a, b, ps in intervals:
+            if a <= lo <= b:
+                owner_ps = ps
+        if owner_ps > 0:
+            total += (hi - lo + 1) * owner_ps
+    return int(round(total))
 
 
 def _assign_run(step_num, runs):
@@ -364,10 +443,10 @@ def build_caption_dist(exp_dir=DEFAULT_EXP_DIR, data_dir=None, cache_path=DEFAUL
     if changed:
         _save_json_atomic(cache_path, cache, mode=0o600)
     elif not force and data_dir and os.path.isfile(os.path.join(data_dir, "caption_dist.json")):
-        # Fast-path: no new checkpoints; only rebuild if current run io_end moved or every 3 min
+        # Fast-path: no new checkpoints; refresh live run sample counts about once per minute
         out_p = os.path.join(data_dir, "caption_dist.json")
         try:
-            if 0 <= now - os.path.getmtime(out_p) < 180:
+            if 0 <= now - os.path.getmtime(out_p) < 45:
                 return None
         except OSError:
             pass
@@ -405,18 +484,33 @@ def build_caption_dist(exp_dir=DEFAULT_EXP_DIR, data_dir=None, cache_path=DEFAUL
         for lg, cnt in rec["langs"].items():
             rb["langs"][lg] += cnt
 
-    def pack_bucket(bid, label, cats_c, langs_c, total_n, unique_n, steps_list, avg_len, meta=None):
+    def pack_bucket(bid, label, cats_c, langs_c, cap_total, cap_unique, steps_list, avg_len, real_samples, meta=None):
         items = []
+        est_sum = 0
         for cid, cname, color in CATEGORIES:
             cnt = int(cats_c.get(cid, 0))
-            pct = round(cnt / total_n * 100.0, 2) if total_n else 0.0
-            items.append({"id": cid, "name": cname, "color": color, "count": cnt, "pct": pct})
-        items.sort(key=lambda x: (-x["count"], 1 if x["id"] == "other" else 0))
+            frac = (cnt / cap_total) if cap_total else 0.0
+            pct = round(frac * 100.0, 2)
+            est = int(round(real_samples * frac)) if real_samples else cnt
+            est_sum += est
+            items.append({
+                "id": cid,
+                "name": cname,
+                "color": color,
+                "count": est,
+                "cap_count": cnt,
+                "pct": pct,
+            })
+        items.sort(key=lambda x: (-x["cap_count"], 1 if x["id"] == "other" else 0))
+        # Adjust rounding residual (usually +/- 1..3 samples) onto the largest category
+        if real_samples and items and est_sum != real_samples:
+            items[0]["count"] += (real_samples - est_sum)
         out_b = {
             "id": bid,
             "label": label,
-            "total": int(total_n),
-            "unique": int(unique_n),
+            "total": int(real_samples) if real_samples else int(cap_total),
+            "caption_total": int(cap_total),
+            "unique": int(cap_unique),
             "step_min": min(steps_list) if steps_list else None,
             "step_max": max(steps_list) if steps_list else None,
             "num_steps": len(steps_list),
@@ -428,40 +522,118 @@ def build_caption_dist(exp_dir=DEFAULT_EXP_DIR, data_dir=None, cache_path=DEFAUL
             out_b.update(meta)
         return out_b
 
-    all_avg_len = (sum(r["avg_len"] * r["total"] for r in step_cache.values()) / all_total) if all_total else 0.0
-    buckets = [pack_bucket("all", "整体", all_cats, all_langs, all_total, all_unique, all_steps, all_avg_len)]
-
     # Sort runs newest-first after 整体 (matching reference screenshot 整体 | 最新 | ... | 最早)
     ordered_runs = sorted(runs, key=lambda r: (r["start_bjt"], r["io_end"]), reverse=True)
-    for r in ordered_runs:
-        rid = r["id"]
-        rb = by_run.get(rid)
-        if not rb or not rb["total"]:
+    displayed_runs = [r for r in ordered_runs if by_run.get(r["id"]) and by_run[r["id"]]["total"]]
+    short_runs = [r for r in ordered_runs if r not in displayed_runs]
+
+    displayed_real_total = sum(r["real_samples"] for r in displayed_runs)
+    displayed_bos_total = sum(r["bos_samples"] for r in displayed_runs)
+    displayed_pfs_total = sum(r["pfs_samples"] for r in displayed_runs)
+    short_runs_samples = sum(r["real_samples"] for r in short_runs)
+    dedup_chain_samples = _compute_dedup_chain_samples(runs)
+
+    # For 整体, weight category proportions across displayed runs by each run's REAL consumed samples
+    # so larger runs (e.g. copy14 1.08亿) carry proportional weight, not just val-checkpoint count!
+    weighted_cats = Counter()
+    weighted_langs = Counter()
+    weighted_len_num = 0.0
+    weighted_den = 0.0
+    for r in displayed_runs:
+        rb = by_run[r["id"]]
+        w = float(r["real_samples"]) if r["real_samples"] else float(rb["total"])
+        rtot = float(rb["total"])
+        if rtot <= 0 or w <= 0:
             continue
+        for cid in CAT_IDS:
+            weighted_cats[cid] += (rb["cats"].get(cid, 0) / rtot) * w
+        for lg, cnt in rb["langs"].items():
+            weighted_langs[lg] += (cnt / rtot) * w
+        weighted_len_num += (rb["len_w"] / rtot) * w
+        weighted_den += w
+
+    all_avg_len = (weighted_len_num / weighted_den) if weighted_den else 0.0
+    overall_items = []
+    ov_est_sum = 0
+    for cid, cname, color in CATEGORIES:
+        w_cnt = weighted_cats.get(cid, 0.0)
+        frac = (w_cnt / weighted_den) if weighted_den else 0.0
+        est = int(round(displayed_real_total * frac)) if displayed_real_total else int(round(all_cats.get(cid, 0)))
+        ov_est_sum += est
+        overall_items.append({
+            "id": cid,
+            "name": cname,
+            "color": color,
+            "count": est,
+            "cap_count": int(all_cats.get(cid, 0)),
+            "pct": round(frac * 100.0, 2),
+        })
+    overall_items.sort(key=lambda x: (-x["count"], 1 if x["id"] == "other" else 0))
+    if displayed_real_total and overall_items and ov_est_sum != displayed_real_total:
+        overall_items[0]["count"] += (displayed_real_total - ov_est_sum)
+
+    ov_langs = {}
+    for lg in set(all_langs.keys()) | set(weighted_langs.keys()):
+        ov_langs[lg] = int(round(weighted_langs.get(lg, 0.0)))
+
+    buckets = [{
+        "id": "all",
+        "label": "整体",
+        "total": int(displayed_real_total),
+        "caption_total": int(all_total),
+        "unique": int(all_unique),
+        "step_min": min(all_steps) if all_steps else None,
+        "step_max": max(all_steps) if all_steps else None,
+        "io_start": min((r["io_start"] for r in displayed_runs), default=None),
+        "io_end": max((r["io_end"] for r in displayed_runs), default=None),
+        "num_steps": len(all_steps),
+        "avg_len": round(all_avg_len, 1),
+        "bos_samples": int(displayed_bos_total),
+        "pfs_samples": int(displayed_pfs_total),
+        "dedup_samples": int(dedup_chain_samples),
+        "short_runs_count": len(short_runs),
+        "short_runs_samples": int(short_runs_samples),
+        "overlap_samples": max(0, int(displayed_real_total - dedup_chain_samples)),
+        "langs": ov_langs,
+        "categories": overall_items,
+    }]
+
+    for r in displayed_runs:
+        rid = r["id"]
+        rb = by_run[rid]
         is_current = (r is ordered_runs[0])
         buckets.append(pack_bucket(
             rid,
             r["label"],
             rb["cats"], rb["langs"], rb["total"], rb["unique"], rb["steps"],
             rb["len_w"] / rb["total"],
+            r["real_samples"],
             meta={
                 "start_bjt": r["start_bjt"],
                 "world_size": r["world_size"],
+                "per_step_samples": r["per_step_samples"],
+                "bos_samples": r["bos_samples"],
+                "pfs_samples": r["pfs_samples"],
                 "io_start": r["io_start"],
                 "io_end": r["io_end"],
+                "samples_source": r["samples_source"],
                 "current": is_current,
             },
         ))
 
     out = {
-        "version": 1,
+        "version": 2,
         "rules_version": RULES_VERSION,
         "generated_at": round(now, 1),
         "generated_bjt": datetime.fromtimestamp(now, BJT).strftime("%Y-%m-%d %H:%M:%S"),
-        "source": "validation_batch_raw_prompts",
-        "num_runs": len(buckets) - 1,
+        "source": "data_io_consumed_samples_and_val_caption_sampling",
+        "num_runs": len(displayed_runs),
         "num_steps": len(all_steps),
-        "total_captions": all_total,
+        "total_samples": int(displayed_real_total),
+        "dedup_samples": int(dedup_chain_samples),
+        "short_runs_count": len(short_runs),
+        "short_runs_samples": int(short_runs_samples),
+        "total_captions": int(all_total),
         "buckets": buckets,
     }
     if data_dir:
@@ -476,8 +648,8 @@ if __name__ == "__main__":
     force = "--force" in sys.argv
     res = build_caption_dist(data_dir=out_dir, force=force)
     if res:
-        print(f"OK {res['generated_bjt']} runs={res['num_runs']} steps={res['num_steps']} total={res['total_captions']}")
+        print(f"OK {res['generated_bjt']} runs={res['num_runs']} steps={res['num_steps']} total_samples={res['total_samples']} dedup={res['dedup_samples']} captions={res['total_captions']}")
         for b in res["buckets"][:4]:
-            print(f"  [{b['label']}] steps={b['step_min']}..{b['step_max']} ({b['num_steps']}) total={b['total']} uniq={b['unique']} avgLen={b['avg_len']} langs={b['langs']}")
-            for it in b["categories"]:
-                print(f"    {it['name']:10s} {it['count']:7d}  {it['pct']:6.2f}%")
+            print(f"  [{b['label']}] io={b.get('io_start')}..{b.get('io_end')} total={b['total']} caps={b['caption_total']} avgLen={b['avg_len']}")
+            for it in b["categories"][:5]:
+                print(f"    {it['name']:10s} {it['count']:11d}  {it['pct']:6.2f}%")
