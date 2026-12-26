@@ -1037,6 +1037,39 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
 :root[data-theme=dark] .foldPill.info{color:#6eb6ff;background:rgba(64,156,255,.14);border-color:rgba(64,156,255,.28)}
 #ibEvAlerts table.ibEvTbl td:nth-child(5){white-space:normal;min-width:190px;max-width:340px;line-height:1.4}
 
+
+/* 数据分布（仿参考图：顶部批次 tabs + 左侧环形图 + 右侧分类明细） */
+.ddTabs{display:flex;align-items:center;gap:4px;overflow-x:auto;padding-bottom:12px;margin-bottom:16px;border-bottom:1px solid var(--line2);scrollbar-width:thin}
+.ddTab{appearance:none;border:0;background:transparent;color:var(--sub);font:inherit;font-size:13px;font-weight:500;padding:7px 15px;border-radius:10px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:background .15s ease,color .15s ease}
+.ddTab:hover{color:var(--ink);background:var(--line2)}
+.ddTab[aria-selected=true]{background:#eef4ff;color:#1d4ed8;font-weight:650}
+:root[data-theme=dark] .ddTab[aria-selected=true]{background:rgba(64,156,255,.18);color:#6eb6ff}
+.ddTab .ddLiveDot{width:6px;height:6px;border-radius:50%;background:var(--greenb);flex:none}
+.ddBody{display:grid;grid-template-columns:minmax(260px,340px) 1fr;gap:28px 40px;align-items:center}
+.ddDonutWrap{display:flex;align-items:center;justify-content:center;min-height:290px}
+.ddDonutWrap svg{width:100%;max-width:300px;height:auto;overflow:visible;font-family:var(--font)}
+.ddSlice{cursor:pointer;transition:transform .16s ease,opacity .16s ease;transform-origin:150px 150px}
+.ddSlice.isDim{opacity:.38}
+.ddSlice.isOn{transform:scale(1.03)}
+.ddSliceTxt{pointer-events:none;font-size:12px;font-weight:700;fill:#fff;font-variant-numeric:tabular-nums;text-shadow:0 1px 2px rgba(0,0,0,.22)}
+.ddList{display:flex;flex-direction:column}
+.ddRow{display:grid;grid-template-columns:12px minmax(0,1fr) auto 64px;align-items:center;gap:10px;padding:10px 8px;border-bottom:1px solid var(--line2);border-radius:8px;cursor:pointer;transition:background .12s ease,opacity .12s ease;font-variant-numeric:tabular-nums}
+.ddRow:last-child{border-bottom:0}
+.ddRow:hover,.ddRow.isOn{background:var(--card2)}
+.ddRow.isDim{opacity:.45}
+.ddSwatch{width:10px;height:10px;border-radius:3px;flex:none}
+.ddName{font-size:13.5px;color:var(--ink);font-weight:450;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ddCnt{font-size:13px;color:var(--sub);text-align:right;white-space:nowrap}
+.ddPct{font-size:13.5px;color:var(--ink);font-weight:700;text-align:right;white-space:nowrap}
+.ddFoot{margin-top:14px;padding-top:11px;border-top:1px solid var(--line2);display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;font-size:11.5px;color:var(--sub);font-variant-numeric:tabular-nums}
+@media (max-width:780px){
+  .ddBody{grid-template-columns:1fr;gap:20px}
+  .ddDonutWrap{min-height:240px}
+  .ddDonutWrap svg{max-width:250px}
+  .ddRow{grid-template-columns:12px minmax(0,1fr) auto 56px;gap:8px;padding:9px 4px}
+  .ddName,.ddPct{font-size:13px}
+  .ddCnt{font-size:12px}
+}
 </style>
 </head>
 <body data-stats="pending">
@@ -1053,6 +1086,7 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
     <a href="#s-perf">训练性能</a>
     <a href="#s-cluster">集群</a>
     <a href="#s-ib">IB 网络</a>
+    <a href="#s-data">数据分布</a>
     <a href="#s-val">验证图</a>
 
   </nav>
@@ -1406,6 +1440,22 @@ table.ibEvTbl tbody tr.evFrozen td:first-child{box-shadow:inset 3px 0 0 var(--su
       <div id="ibNodeList" class="ibNodeList"><div class="empty">等待 IB 采集快照…</div></div>
       <p class="note" style="margin-top:11px">仅统计训练 HCA 端口（正则 <code>mlx5_&lt;N&gt;</code>），自动排除 <code>mlx5_bond_0</code> 等非训练接口。RX/TX 为相邻两次有效采样的字节差 ÷ 时间差 ÷ 10<sup>9</sup>（GB/s）；首次采样、计数回退、间隔过长或卡指纹变化会自动重建基线。物理主机以匿名哈希标识，不在公网暴露内网 IP 与采集接口。</p>
       </div>
+    </div>
+  </section>
+
+  <!-- 数据分布 -->
+  <section id="s-data" aria-labelledby="dataDistTitle">
+    <div class="sec">
+      <h2 id="dataDistTitle">数据分布</h2>
+      <p>基于各次训练批真实 caption 自动分类 · 支持整体与每次训练切换（仅公开聚合统计）</p>
+      <span class="n" id="ddMeta">加载中…</span>
+    </div>
+    <div class="card" id="ddCard">
+      <div class="ddTabs" id="ddTabs" role="tablist" aria-label="按训练批次切换数据分布"></div>
+      <div class="ddBody" id="ddBody">
+        <div class="empty" style="grid-column:1/-1;padding:36px">正在加载数据分布…</div>
+      </div>
+      <div class="ddFoot" id="ddFoot" hidden></div>
     </div>
   </section>
 
@@ -5229,7 +5279,7 @@ async function load(){
     fullError=true;
   }finally{syncing=false;$('#btnRefresh').disabled=false;statsTime()}
 }
-$('#btnRefresh').addEventListener('click',()=>{pollLive(true);load();loadIB()});
+$('#btnRefresh').addEventListener('click',()=>{pollLive(true);load();loadIB();loadDataDist()});
 function copyPlain(text){
   try{
     const ta=document.createElement('textarea');
@@ -5271,6 +5321,7 @@ function applyTheme(theme,manual){
   tip.style.display='none';
   redraw();
   if(IB_DATA)try{renderIB();}catch(e){}
+  if(DD_DATA)try{renderDataDist();}catch(e){}
 }
 $$('#theme button').forEach(b=>b.onclick=()=>applyTheme(b.dataset.theme,true));
 systemTheme.addEventListener('change',e=>{if(!window.themeChoice)applyTheme(e.matches?'dark':'light')});
@@ -5435,11 +5486,157 @@ function renderMascot(){
   el.dataset.model=model;
 }
 
+
+/* 数据分布（基于 caption 自动分类，支持 整体 / 各次训练 切换） */
+let DD_DATA=null, ddTab='all', ddActiveCat=null, ddLoading=false;
+function ddFmtCount(n){
+  if(n>=10000)return {big:(n/10000).toFixed(2),unit:'万条',inline:(n/10000).toFixed(2)+' 万条'};
+  return {big:fmtInt(n),unit:'条',inline:fmtInt(n)+' 条'};
+}
+function ddArcPath(cx,cy,R,r,a0,a1){
+  const full=a1-a0>=Math.PI*2-1e-4;
+  if(full){
+    return `M ${cx} ${cy-R} A ${R} ${R} 0 1 1 ${cx} ${cy+R} A ${R} ${R} 0 1 1 ${cx} ${cy-R} Z `
+         + `M ${cx} ${cy-r} A ${r} ${r} 0 1 0 ${cx} ${cy+r} A ${r} ${r} 0 1 0 ${cx} ${cy-r} Z`;
+  }
+  const cos0=Math.cos(a0),sin0=Math.sin(a0),cos1=Math.cos(a1),sin1=Math.sin(a1);
+  const large=(a1-a0)>Math.PI?1:0;
+  return `M ${(cx+R*cos0).toFixed(2)} ${(cy+R*sin0).toFixed(2)} `
+       + `A ${R} ${R} 0 ${large} 1 ${(cx+R*cos1).toFixed(2)} ${(cy+R*sin1).toFixed(2)} `
+       + `L ${(cx+r*cos1).toFixed(2)} ${(cy+r*sin1).toFixed(2)} `
+       + `A ${r} ${r} 0 ${large} 0 ${(cx+r*cos0).toFixed(2)} ${(cy+r*sin0).toFixed(2)} Z`;
+}
+function renderDataDist(){
+  const d=DD_DATA, metaEl=$('#ddMeta'), tabsEl=$('#ddTabs'), bodyEl=$('#ddBody'), footEl=$('#ddFoot');
+  if(!tabsEl||!bodyEl)return;
+  if(!d||!Array.isArray(d.buckets)||!d.buckets.length){
+    if(metaEl)metaEl.textContent='等待统计';
+    bodyEl.innerHTML='<div class="empty" style="grid-column:1/-1;padding:30px">暂未获取到 caption 数据分布快照</div>';
+    if(footEl)footEl.hidden=true;
+    return;
+  }
+  if(metaEl)metaEl.textContent=`共 ${d.num_runs} 次训练 · ${d.num_steps} 个验证步 · ${ddFmtCount(d.total_captions||0).inline}`;
+  if(!d.buckets.some(b=>b.id===ddTab))ddTab='all';
+  const cur=d.buckets.find(b=>b.id===ddTab)||d.buckets[0];
+
+  tabsEl.innerHTML=d.buckets.map(b=>{
+    const on=b.id===cur.id;
+    const dot=b.current?'<i class="ddLiveDot" title="当前主训会话"></i>':'';
+    const tip=b.id==='all'?`整体 · ${b.num_steps} 个验证步 · ${fmtInt(b.total)} 条`:`${b.label}${b.current?'（当前）':''} · step ${fmtInt(b.step_min)}–${fmtInt(b.step_max)} · ${fmtInt(b.total)} 条`;
+    return `<button type="button" class="ddTab" role="tab" aria-selected="${on}" data-ddtab="${esc(b.id)}" title="${esc(tip)}">${dot}${esc(b.label)}</button>`;
+  }).join('');
+  tabsEl.querySelectorAll('.ddTab').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      ddTab=btn.dataset.ddtab;
+      ddActiveCat=null;
+      renderDataDist();
+    });
+  });
+
+  const total=cur.total||0;
+  const items=(cur.categories||[]).slice();
+  const cx=150,cy=150,R=136,r=72;
+  let ang=-Math.PI/2;
+  const paths=[], labels=[];
+  items.forEach(it=>{
+    if(!it.count||!total)return;
+    const sweep=it.count/total*Math.PI*2;
+    const a0=ang, a1=ang+sweep;
+    ang=a1;
+    const on=ddActiveCat===it.id;
+    const dim=ddActiveCat&&!on;
+    paths.push(`<path class="ddSlice${on?' isOn':''}${dim?' isDim':''}" data-ddcat="${esc(it.id)}" d="${ddArcPath(cx,cy,R,r,a0,a1)}" fill="${it.color}" fill-rule="evenodd"/>`);
+    if(it.pct>=6.0){
+      const mid=(a0+a1)/2, lr=(R+r)/2;
+      const tx=cx+lr*Math.cos(mid), ty=cy+lr*Math.sin(mid)+4;
+      labels.push(`<text class="ddSliceTxt" x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle">${it.pct.toFixed(2)}%</text>`);
+    }
+  });
+  const ink=cssVar('--ink'), sub=cssVar('--sub'), card=cssVar('--card');
+  const activeItem=ddActiveCat?items.find(x=>x.id===ddActiveCat):null;
+  const centerLbl=activeItem?activeItem.name:cur.label;
+  const centerStat=ddFmtCount(activeItem?activeItem.count:total);
+  const centerSub=activeItem?`${activeItem.pct.toFixed(2)}%`:centerStat.unit;
+  const svg=`<svg viewBox="0 0 300 300" role="img" aria-label="${esc(cur.label)} caption 数据分布环形图">`
+    +`<circle cx="${cx}" cy="${cy}" r="${R}" fill="var(--line2)" opacity=".45"/>`
+    +paths.join('')
+    +`<circle cx="${cx}" cy="${cy}" r="${r-1}" fill="${card}"/>`
+    +labels.join('')
+    +`<text x="${cx}" y="${cy-22}" text-anchor="middle" font-size="${activeItem?'12':'14'}" font-weight="500" fill="${sub}">${esc(centerLbl.length>8?centerLbl.slice(0,7)+'…':centerLbl)}</text>`
+    +`<text x="${cx}" y="${cy+11}" text-anchor="middle" font-size="${centerStat.big.length>6?'28':'34'}" font-weight="800" fill="${ink}" style="font-variant-numeric:tabular-nums">${esc(centerStat.big)}</text>`
+    +`<text x="${cx}" y="${cy+34}" text-anchor="middle" font-size="13" font-weight="600" fill="${activeItem?activeItem.color:sub}">${esc(centerSub)}</text>`
+    +`</svg>`;
+
+  const listHtml=items.map(it=>{
+    const on=ddActiveCat===it.id;
+    const dim=ddActiveCat&&!on;
+    return `<div class="ddRow${on?' isOn':''}${dim?' isDim':''}" data-ddcat="${esc(it.id)}" tabindex="0" role="button" aria-label="${esc(it.name)} ${fmtInt(it.count)} 条 ${it.pct.toFixed(2)}%">`
+      +`<span class="ddSwatch" style="background:${it.color}"></span>`
+      +`<span class="ddName">${esc(it.name)}</span>`
+      +`<span class="ddCnt">${esc(ddFmtCount(it.count).inline)}</span>`
+      +`<span class="ddPct">${it.pct.toFixed(2)}%</span>`
+      +`</div>`;
+  }).join('');
+
+  bodyEl.innerHTML=`<div class="ddDonutWrap">${svg}</div><div class="ddList">${listHtml}</div>`;
+
+  const applyHover=(cid)=>{
+    ddActiveCat=cid;
+    renderDataDist();
+  };
+  bodyEl.querySelectorAll('[data-ddcat]').forEach(el=>{
+    const cid=el.dataset.ddcat;
+    el.addEventListener('click',()=>applyHover(ddActiveCat===cid?null:cid));
+    el.addEventListener('mousemove',e=>{
+      const it=items.find(x=>x.id===cid);
+      if(!it)return;
+      showTipAt(e.clientX,e.clientY,`<span style="color:${it.color}">●</span> <b>${esc(it.name)}</b><br>${fmtInt(it.count)} 条 · <b>${it.pct.toFixed(2)}%</b>`);
+    });
+    el.addEventListener('mouseleave',hideTip);
+    if(el.classList.contains('ddRow')){
+      el.addEventListener('mouseenter',()=>{
+        bodyEl.querySelectorAll('.ddSlice').forEach(p=>{p.classList.toggle('isOn',p.dataset.ddcat===cid);p.classList.toggle('isDim',p.dataset.ddcat!==cid);});
+        bodyEl.querySelectorAll('.ddRow').forEach(r=>{r.classList.toggle('isOn',r.dataset.ddcat===cid);r.classList.toggle('isDim',r.dataset.ddcat!==cid);});
+      });
+      el.addEventListener('mouseleave',()=>{
+        bodyEl.querySelectorAll('.ddSlice,.ddRow').forEach(x=>{x.classList.toggle('isOn',ddActiveCat===x.dataset.ddcat);x.classList.toggle('isDim',!!ddActiveCat&&ddActiveCat!==x.dataset.ddcat);});
+        hideTip();
+      });
+    }
+  });
+
+  if(footEl){
+    const lg=cur.langs||{};
+    const enPct=total?((lg.en||0)/total*100).toFixed(1):'0.0';
+    const zhPct=total?((lg.zh||0)/total*100).toFixed(1):'0.0';
+    const stepTxt=cur.step_min!=null?`step ${fmtInt(cur.step_min)}–${fmtInt(cur.step_max)}`:'—';
+    const runInfo=cur.current?`当前主训 · `:(cur.start_bjt?`始于 ${esc(cur.start_bjt.slice(5,16))} · `:'');
+    footEl.hidden=false;
+    footEl.innerHTML=`<span>${runInfo}${stepTxt} · ${cur.num_steps} 个验证步 · 去重 ${fmtInt(cur.unique||0)} / ${fmtInt(total)} 条 · 均值 ${cur.avg_len||'—'} 字符</span><span>EN ${enPct}% / ZH ${zhPct}% · 更新于 ${esc((d.generated_bjt||'').slice(11)||'—')}</span>`;
+  }
+}
+async function loadDataDist(){
+  if(ddLoading)return;
+  ddLoading=true;
+  try{
+    const r=await fetch('data/caption_dist.json?_='+Date.now(),{cache:'no-store'});
+    if(!r.ok)throw Error('HTTP '+r.status);
+    DD_DATA=await r.json();
+    renderDataDist();
+  }catch(e){
+    if(!DD_DATA){
+      const m=$('#ddMeta');if(m)m.textContent='数据分布暂不可用';
+    }
+  }finally{ddLoading=false}
+}
+
 startLive();
 load();
 setInterval(load,60000);
 setInterval(loadIB,60000);
 loadIB();
+setInterval(loadDataDist,60000);
+loadDataDist();
 setInterval(renderNetwork,15000);
 setInterval(()=>{if(IB_DATA)renderIB()},30000);
 setInterval(renderTiming,15000);

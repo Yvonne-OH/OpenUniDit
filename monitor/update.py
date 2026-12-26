@@ -1482,6 +1482,12 @@ def main():
             ib_collector.collect_ib(job, jm, DATA_DIR, jdir=jdir)
         except Exception as e:
             print("ib collect fail:", type(e).__name__, e)
+    try:
+        import caption_dist
+        exp_root = os.path.dirname(os.path.dirname(os.path.abspath(jdir))) if jdir else caption_dist.DEFAULT_EXP_DIR
+        caption_dist.build_caption_dist(exp_dir=exp_root, data_dir=DATA_DIR)
+    except Exception as e:
+        print("caption_dist fail:", type(e).__name__, e)
     history = (cluster.get("probe") or {}).get("history") or cached
     cluster["network_windows"] = network_windows(history, jm["name"], jm["nodes"])
     # Keep the full history aggregated and a short per-node comparison window.
