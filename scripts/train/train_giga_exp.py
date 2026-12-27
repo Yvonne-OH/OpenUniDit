@@ -733,18 +733,41 @@ def save_pure_weights(engine, output_dir, step):
     save_torch_weights(state, weight_dir / "latest.pt", progress_metadata)
 
 
-def save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema):
+def save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema,
+                           *, training=None, prepare_cursor=None):
+    enabled = bool(training and training.get("checkpoint_fallback_root"))
+    if enabled:
+        from optimizations.checkpoint_storage import collective, save_engine, save_with_fallback
+        if getattr(engine, "_last_checkpoint_step", None) == step:
+            return engine._last_checkpoint_root
+
     tag = f"step-{step}"
-    state = {"step": step, "samples_seen": samples_seen, "data_cursor": engine.giga_data_cursor,
-             "giga_semantic_metadata": _semantic_metadata(engine.module)}
+    state = {"step": step, "samples_seen": samples_seen, "giga_semantic_metadata": _semantic_metadata(engine.module)}
     if ema is not None:
         state["zero2_ema"] = ema.checkpoint_spec(step)
-    engine.save_checkpoint(str(checkpoint_dir), tag=tag, client_state=state)
-    save_pure_weights(engine, output_dir, step)
-    if ema is not None:
-        target = output_dir / "checkpoints" / "ema" / f"step-{step:08d}.safetensors"
-        ema.save(checkpoint_dir / tag, target, state["zero2_ema"], engine.module,
-                 state["giga_semantic_metadata"], atomic_write)
+
+    def write(root, stage):
+        run = collective if enabled else lambda action: action()
+        if prepare_cursor:
+            prepare_cursor(root, run)
+        state["data_cursor"] = engine.giga_data_cursor
+        directory = stage / "checkpoints" / "state" if enabled else checkpoint_dir
+        if enabled:
+            run(lambda: save_engine(engine, directory, tag, state))
+        else:
+            engine.save_checkpoint(str(directory), tag=tag, client_state=state)
+        run(lambda: save_pure_weights(engine, stage, step))
+        if ema is not None:
+            target = stage / "checkpoints" / "ema" / f"step-{step:08d}.safetensors"
+            run(lambda: ema.save(directory / tag, target, state["zero2_ema"], engine.module,
+                                 state["giga_semantic_metadata"], atomic_write))
+
+    if enabled:
+        root = save_with_fallback(output_dir, training, step, write)
+        engine._last_checkpoint_step, engine._last_checkpoint_root = step, root
+        return root
+    write(output_dir, output_dir)
+    return output_dir
 
 
 def prune_state_checkpoints(checkpoint_dir, keep):
@@ -948,7 +971,7 @@ def checkpoint_distributed():
     return dist.is_available() and dist.is_initialized()
 
 
-def load_weight_candidates(engine, directory=None, explicit_file=None):
+def load_weight_candidates(engine, directory=None, explicit_file=None, extra_directory=None):
     logger = logging.getLogger("giga_exp")
     distributed = checkpoint_distributed()
     if explicit_file is not None:
@@ -956,8 +979,10 @@ def load_weight_candidates(engine, directory=None, explicit_file=None):
     else:
         candidates = []
         if not distributed or dist.get_rank() == 0:
-            candidates = [str(p) for p in Path(directory).glob("step-*")
-                          if re.fullmatch(r"step-\d+\.(safetensors|pt)", p.name)]
+            for folder in (directory, extra_directory):
+                if folder is not None:
+                    candidates.extend(str(p) for p in Path(folder).glob("step-*")
+                                      if re.fullmatch(r"step-\d+\.(safetensors|pt)", p.name))
             candidates.sort(key=lambda p: (int(Path(p).stem.split("-")[1]),
                                           Path(p).suffix == ".safetensors"), reverse=True)
     if distributed:
@@ -997,11 +1022,14 @@ def load_weight_candidates(engine, directory=None, explicit_file=None):
     return None, None, None
 
 
-def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=None, *, strict_resume=False):
+def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=None, *, strict_resume=False,
+                      backup_dir=None):
     """Directory/auto resumes fall back together; an explicit weight file fails strictly."""
     source = Path(checkpoint_path).expanduser() if checkpoint_path else output_dir / "checkpoints" / "weights"
     explicit_file = source if checkpoint_path and not source.is_dir() else None
-    target, state, metadata = load_weight_candidates(engine, directory=source, explicit_file=explicit_file)
+    extra = backup_dir / "checkpoints" / "weights" if backup_dir and not checkpoint_path else None
+    target, state, metadata = load_weight_candidates(engine, directory=source, explicit_file=explicit_file,
+                                                      extra_directory=extra)
     if target is None:
         if strict_resume:
             raise FileNotFoundError(f"state 恢复失败且没有纯权重，拒绝从零开始: {source}")
@@ -1015,7 +1043,8 @@ def load_pure_weights(engine, output_dir, checkpoint_path=None, fallback_path=No
     engine.giga_samples_seen = int(metadata.get("samples_seen", 0))
     engine.giga_data_cursor = metadata.get("data_cursor")
     engine.giga_resume_from_output = (target.parent.resolve() ==
-                                      (Path(output_dir) / "checkpoints" / "weights").resolve())
+                                      (Path(output_dir) / "checkpoints" / "weights").resolve()
+                                      or (extra is not None and target.parent == extra))
     if step and "samples_seen" not in metadata and _dist_rank() == 0:
         logging.getLogger("giga_exp").warning("旧权重未保存 samples_seen; 样本计数从本次恢复起重新累计")
     semantic = metadata.get("giga_semantic_metadata")
@@ -1069,7 +1098,7 @@ def _resume_error(error):
     return next((f"rank {i}: {msg}" for i, msg in enumerate(errors) if msg), None)
 
 
-def _resume_deepspeed(build_engine, output_dir, ema_options, logger):
+def _resume_deepspeed(build_engine, output_dir, ema_options, logger, backup_dir=None):
     """Try full state first. A failed load may already have mutated ZeRO and LR state."""
     import gc
 
@@ -1077,15 +1106,30 @@ def _resume_deepspeed(build_engine, output_dir, ema_options, logger):
     directory = output_dir / "checkpoints" / "state"
     bundle = build_engine()
     engine = bundle[0]
-    plan = [None, None, None]
+    plan = [None, None, None, directory]
     if rank == 0:
         try:
             zero2 = engine.zero_optimization_stage() == 2 and not engine.load_universal_checkpoint()
-            plan[:2] = _state_plan(directory, zero2, world)
+            choices = [directory]
+            if backup_dir:
+                choices.append(backup_dir / "checkpoints" / "state")
+            for candidate in choices:
+                try:
+                    tag, size = _state_plan(candidate, zero2, world)
+                except (OSError, ValueError) as exc:
+                    if not isinstance(exc, FileNotFoundError):
+                        logger.warning("state unavailable at %s: %s", candidate, exc)
+                    plan[2] = plan[2] or str(exc)
+                    continue
+                if plan[0] is None or int(tag[5:]) > int(plan[0][5:]):
+                    plan[0], plan[1], plan[3] = tag, size, candidate
+            if plan[0]:
+                plan[2] = None
+                logger.info("CHECKPOINT_RESUME %s %s", plan[0], plan[3])
         except Exception as exc:
             plan[2] = f"{type(exc).__name__}: {exc}"
     dist.broadcast_object_list(plan, src=0)
-    tag, size, reason = plan
+    tag, size, reason, directory = plan
     use_ema = ema_options.get("enabled", False)
     if use_ema:
         from optimizations.zero2_ema import Zero2EMA
@@ -1122,7 +1166,7 @@ def _resume_deepspeed(build_engine, output_dir, ema_options, logger):
         engine = bundle[0]
     with _loud_phase(rank, logger, "🔄 降级为纯权重恢复"):
         # An absent snapshot must never silently turn a resume into a new run.
-        step = load_pure_weights(engine, output_dir, strict_resume=True)
+        step = load_pure_weights(engine, output_dir, strict_resume=True, backup_dir=backup_dir)
     ema = Zero2EMA.create(engine, ema_options, step) if use_ema else None
     logger.warning("STATE_FALLBACK 已降级为纯权重恢复 step=%d，optimizer 已重置，LR 按恢复步数重算，"
                    "%s；数据游标不兼容时按配置处理，按步估算可能重复或遗漏样本",
@@ -1471,10 +1515,16 @@ def run_fixed_validation(engine, vae, tokenizer, text_encoder, device, dtype, st
         from optimizations.validation_preview import log_validation_preview
 
         val_dir = output_dir / "validation_fixed" / f"step-{step:08d}"
-        val_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write(val_dir / "cases.json",
-                     lambda p: p.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"))
-        log_validation_preview(val_dir, logger)
+        try:
+            val_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write(val_dir / "cases.json",
+                         lambda p: p.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8"))
+            log_validation_preview(val_dir, logger)
+        except OSError:
+            if not cfg.get("training", {}).get("checkpoint_fallback_root"):
+                raise
+            logger.exception("无法保存验证预览，继续执行 checkpoint")
+            return
         for tracker, run in ((wandb, wandb_run), (swanlab, swanlab_run)):
             if run:
                 payload = {f"val_fixed/{case['id']}": tracker.Image(
@@ -1603,7 +1653,14 @@ def main(cleanup):
     if rank == 0:
         logger.info("distributed world_size=%s node_rank=%s global_rank=%s local_rank=%s", os.environ.get("WORLD_SIZE", "1"), os.environ.get("GIGA_NODE_RANK", os.environ.get("NODE_RANK", "0")), os.environ.get("RANK", "0"), os.environ.get("LOCAL_RANK", "0"))
     checkpoint_dir = output_dir / "checkpoints" / "state"
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    from optimizations.checkpoint_storage import fallback_directory
+    backup_dir = fallback_directory(output_dir, cfg["training"])
+    if backup_dir is None:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    elif selected_backend != "deepspeed":
+        raise ValueError("checkpoint_fallback_root requires DeepSpeed")
+    elif rank == 0:
+        logger.info("Checkpoint primary=%s fallback=%s", output_dir, backup_dir)
 
     tc, dc = cfg["components"]["text_encoder"], cfg["components"]["wan_vae"]
     dtype = torch.bfloat16 if cfg["training"].get("mixed_precision", "bf16") == "bf16" else torch.float16
@@ -1688,7 +1745,7 @@ def main(cleanup):
     resume_mode = str(cfg["training"].get("resume_mode", "auto"))
     step = 0
     if resume_mode == "state" and selected_backend == "deepspeed":
-        bundle, step, ema = _resume_deepspeed(build_engine, output_dir, ema_options, logger)
+        bundle, step, ema = _resume_deepspeed(build_engine, output_dir, ema_options, logger, backup_dir)
         engine, client_optimizer, ds_optimizer, ds_config = bundle
         dist.barrier()
     else:
@@ -1704,7 +1761,8 @@ def main(cleanup):
             dist.barrier()
         elif resume_mode == "auto":
             with _loud_phase(rank, logger, "🔄 扫描并恢复纯权重快照"):
-                step = load_pure_weights(engine, output_dir, fallback_path=cfg["training"].get("initial_resume_from"))
+                step = load_pure_weights(engine, output_dir, fallback_path=cfg["training"].get("initial_resume_from"),
+                                         backup_dir=backup_dir)
             if rank == 0:
                 if step:
                     _blue_print(f"🔁 已恢复纯权重: 从 step={step} 继续训练 (optimizer 状态已重置)")
@@ -2452,26 +2510,34 @@ def main(cleanup):
             if rank == 0:
                 from optimizations.validation_preview import log_validation_preview
 
-                log_validation_preview(output_dir / "validation" / f"step-{step:08d}", logger)
+                try:
+                    log_validation_preview(output_dir / "validation" / f"step-{step:08d}", logger)
+                except OSError:
+                    if not cfg["training"].get("checkpoint_fallback_root"):
+                        raise
+                    logger.exception("无法保存验证预览，继续执行 checkpoint")
         if checkpoint_due or step == max_steps:
             # Rewind all delivered but unconsumed batches when saving the cursor.
             unconsumed = [r[0] for r in lookahead[0] if r[0] is not None] if lookahead else []
-            if cfg["training"].get("ready_data_pipeline", False):
-                from optimizations.ready_data_stream import gather_data_state
-                if tar_usage is not None:
-                    data_stream.tar_usage_reference = tar_usage.save(output_dir / "tar_usage", step, rank)
-                engine.giga_data_cursor = gather_data_state(data_stream, pending_batch=pending_batch,
-                                                            unconsumed_batches=unconsumed)
-            else:
-                engine.giga_data_cursor = data_stream.state_dict(
-                    pending_batch=int(pending_batch is not None) + len(unconsumed))
-            # Persist the dataset phase origin in both full-state and pure-weight metadata.
-            if mix:
-                engine.giga_data_cursor["reference_mix"] = mix.state_dict()
-            stamp_data_origin(engine)
-            save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema)
+            def prepare_cursor(root, run):
+                if cfg["training"].get("ready_data_pipeline", False):
+                    from optimizations.ready_data_stream import gather_data_state
+                    if tar_usage is not None:
+                        data_stream.tar_usage_reference = run(lambda: tar_usage.save(root / "tar_usage", step, rank))
+                    engine.giga_data_cursor = gather_data_state(data_stream, pending_batch=pending_batch,
+                                                                unconsumed_batches=unconsumed)
+                else:
+                    engine.giga_data_cursor = data_stream.state_dict(
+                        pending_batch=int(pending_batch is not None) + len(unconsumed))
+                if mix:
+                    engine.giga_data_cursor["reference_mix"] = mix.state_dict()
+                stamp_data_origin(engine)
+
+            saved_root = save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema,
+                                                 training=cfg["training"], prepare_cursor=prepare_cursor)
             if rank == 0:
-                prune_state_checkpoints(checkpoint_dir, int(cfg["training"].get("state_checkpoints_keep", 2)))
+                prune_state_checkpoints(saved_root / "checkpoints" / "state",
+                                        int(cfg["training"].get("state_checkpoints_keep", 2)))
             dist.barrier()
 
     gc_policy.close()
@@ -2480,23 +2546,28 @@ def main(cleanup):
         # never pretends that unavailable BOS was trained or increments step.
         from optimizations.ready_data_stream import gather_data_state
         unconsumed = [r[0] for r in lookahead[0] if r[0] is not None] if lookahead else []
-        engine.giga_data_cursor = gather_data_state(data_stream, pending_batch=pending_batch,
-                                                    unconsumed_batches=unconsumed)
-        if mix:
-            engine.giga_data_cursor["reference_mix"] = mix.state_dict()
-        stamp_data_origin(engine)
-        save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema)
+        def prepare_final_cursor(root, run):
+            if tar_usage is not None:
+                data_stream.tar_usage_reference = run(lambda: tar_usage.save(root / "tar_usage", step, rank))
+            engine.giga_data_cursor = gather_data_state(data_stream, pending_batch=pending_batch,
+                                                        unconsumed_batches=unconsumed)
+            if mix:
+                engine.giga_data_cursor["reference_mix"] = mix.state_dict()
+            stamp_data_origin(engine)
+
+        saved_root = save_training_snapshot(engine, checkpoint_dir, output_dir, step, samples_seen, ema,
+                                             training=cfg["training"], prepare_cursor=prepare_final_cursor)
         summaries = [None] * dist.get_world_size()
         dist.all_gather_object(summaries, data_stream.summary(pending_batch=pending_batch, unconsumed_batches=unconsumed))
         if rank == 0:
-            summary_path = output_dir / f"optional_bos_step-{step}.json"
+            summary_path = saved_root / f"optional_bos_step-{step}.json"
             summary_path.write_text(json.dumps({"step": step, "planned_max_steps": max_steps,
                 "early_end": data_stream.quota_exhausted, "rank_quotas": summaries}, indent=2))
             logger.info("Optional BOS finished at step=%d / planned=%d; quotas saved to %s", step, max_steps, summary_path)
         dist.barrier()
 
     training_profiler.close()
-    if tar_usage is not None:
+    if tar_usage is not None and getattr(engine, "_last_checkpoint_step", None) != step:
         tar_usage.save(output_dir / "tar_usage", step, rank)
     data_stream.close()
     if progress is not None:
