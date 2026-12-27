@@ -94,14 +94,11 @@ components:
 scheduler:
   type: flow_matching
   num_train_timesteps: 1000
-  # 主训使用 Logit-Normal 和固定 shift，动态偏移保持关闭。
-  timestep_sampling: logit_normal  # uniform | logit_normal
-  shift: 3.0  # 基准 shift，logit_normal 的均值参数为 ln(有效 shift)，无需再做一次偏移
-  logit_std: 1.5  # 仅对 logit_normal 生效
-  dynamic_shift: false  # 两种采样都可独立开启，按每张目标图的 latent patch 数 N 调节
-  shift_reference_tokens: 1024  # 512²，VAE 空间压缩 16，patch_size=[1,1,1]
-  shift_exponent: 0.25  # 有效 shift = shift * (N / shift_reference_tokens) ** shift_exponent
-  validation_shift: 3.0  # 验证与推理仍使用固定值
+  shift: 3.0
+  timestep_sampling: logit_normal
+  logit_std: 1.5
+  dynamic_shift: false
+  validation_shift: 3.0
 
 dataset:
   dataset_type: tar_parquet
@@ -214,6 +211,199 @@ dataset:
       # 2026-12-01 后续候选，本轮不启用；启用前需完成长短 caption 统一预处理及完整性核验。
       - vendor_tuoshu/part-00002  # 2026-12-04 已迁入 488/488，待长短 caption 预处理
       - vendor_tuoshu/part-00003  # 2026-12-04 已迁入 404/488，待迁移补齐及长短 caption 预处理
+      # ⚠️ 2026-12-27 · 已从 NFS 迁入 PFS (giga_pipeline/vendor_tuoshu, 共 180 part / 3TB, 07476~07655),
+      # 尚未训练接入: 需先完成长短 caption 预处理并运行 tools/prepare_giga_dataset.py 重建索引后才能启用。
+      # - vendor_tuoshu/part-07476  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07477  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07478  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07479  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07480  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07481  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07482  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07483  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07484  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07485  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07486  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07487  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07488  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07489  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07490  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07491  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07492  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07493  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07494  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07495  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07496  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07497  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07498  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07499  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07500  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07501  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07502  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07503  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07504  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07505  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07506  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07507  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07508  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07509  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07510  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07511  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07512  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07513  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07514  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07515  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07516  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07517  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07518  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07519  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07520  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07521  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07522  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07523  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07524  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07525  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07526  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07527  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07528  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07529  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07530  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07531  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07532  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07533  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07534  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07535  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07536  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07537  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07538  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07539  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07540  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07541  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07542  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07543  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07544  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07545  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07546  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07547  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07548  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07549  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07550  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07551  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07552  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07553  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07554  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07555  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07556  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07557  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07558  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07559  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07560  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07561  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07562  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07563  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07564  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07565  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07566  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07567  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07568  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07569  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07570  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07571  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07572  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07573  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07574  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07575  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07576  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07577  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07578  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07579  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07580  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07581  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07582  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07583  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07584  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07585  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07586  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07587  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07588  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07589  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07590  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07591  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07592  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07593  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07594  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07595  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07596  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07597  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07598  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07599  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07600  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07601  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07602  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07603  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07604  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07605  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07606  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07607  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07608  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07609  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07610  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07611  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07612  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07613  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07614  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07615  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07616  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07617  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07618  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07619  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07620  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07621  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07622  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07623  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07624  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07625  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07626  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07627  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07628  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07629  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07630  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07631  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07632  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07633  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07634  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07635  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07636  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07637  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07638  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07639  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07640  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07641  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07642  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07643  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07644  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07645  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07646  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07647  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07648  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07649  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07650  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07651  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07652  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07653  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07654  # 2026-12-27 加入, 还没有训练 ⚠️
+      # - vendor_tuoshu/part-07655  # 2026-12-27 加入, 还没有训练 ⚠️
+      # ⚠️ 警告 1227 加入训练（2026-12-27）· 401 个分片，1,198,613 张图，双版 Caption。
+      # _watermark 包含水印补标，Spider 和手部另含美学分 > 5.25 的补收图。后续续产会改变数据签名。
+      # - bilibili_covers/part-00000  # 1227 加入训练 · 655,768 张
+      # - bilibili_covers_watermark/part-00000  # 1227 加入训练 · 57,939 张
+      # - movie_covers/part-00000  # 1227 加入训练 · 127,118 张
+      # - movie_covers_watermark/part-00000  # 1227 加入训练 · 8,380 张
+      # - 1130spider/part-00000  # 1227 加入训练 · 275,661 张
+      # - 1130spider_watermark/part-00000  # 1227 加入训练 · 68,727 张
+      # - 1207hands/part-00000  # 1227 加入训练 · 2,812 张
+      # - 1207hands_watermark/part-00000  # 1227 加入训练 · 2,208 张
+      
       # 迁移进度快照（用户提供，北京时间 2026-12-01 20:45:29 容量保护停止）：
       # delta_frames 182/182；spider 824/824；seedance_reference_images 668/756；vendor_tuoshu 1229/5324。
       # PFS 停止时已用 94.996 TiB；20:59 复查约 95.02 TiB，待释放空间后续传。

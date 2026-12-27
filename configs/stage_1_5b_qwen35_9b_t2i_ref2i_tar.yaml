@@ -149,13 +149,19 @@ dataset:
     # - aes525_575_part008  # 2026-11-27 # 2026-12-03 removed from training
     # - aes525_575_part009  # 2026-11-27 # 2026-12-03 removed from training
     - aes575_part000  # 2026-11-26
+    - rednote_curated  # 2026-12-14 · 小红书原图精选 298 张 (已转 tar/parquet, 长 caption)
   #   - aes575_part001  # 2026-11-26
   #   - aes575_part002  # 2026-11-26
   #   - aes575_part003  # 2026-11-27
   #   - aes575_part004  # 2026-11-27
   #   - aes575_part005  # 2026-11-27
   #   - QwenImage21-Qwen35-9B-1M-reverse  # 2026-11-29
-  #   - WallpaperCrawl  # 2026-12-01
+    - WallpaperCrawl  # 2026-12-01 · 8,514 张 (10 shards)
+    - WallpaperCrawl2  # 2026-12-14 · 118,493 张 (223 shards)
+    - WallpaperCrawl3  # 2026-12-14 · 56,423 张 (310 shards)
+    - WallpaperCrawl4  # 2026-12-14 · 53,468 张 (384 shards)
+    - WallpaperCrawl5  # 2026-12-14 · 20,989 张 (222 shards)
+    - WallpaperCrawl6  # 2026-12-14 · 40,028 张 (351 shards)
   # t2i_edit_database_path: /home/jovyan/pfs/data/public/image_data
   t2i_edit_sources_t2i_mode: []
 

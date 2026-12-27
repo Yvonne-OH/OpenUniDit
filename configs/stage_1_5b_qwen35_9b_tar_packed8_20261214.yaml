@@ -28,13 +28,20 @@ monitoring:
   phase_timings: true
   per_layer: [0, 17, 35]
 
+ema:
+  enabled: true
+  decay: 0.9999
+  update_every: 1
+  dtype: float32
+  sharded: true
+
 model:
   # true：Dense DiT dual/basis 按 mask 打包文本和图像，有效行参与计算；feature_layers 仍走完整矩形序列。
   # false：使用原 dense 路径。回退时设为 false 后重新启动，沿用同一权重。
-  packed_dit: true
+  packed_dit: false
   # 选择性 AC: (8,3)+0.8 激活比 (8,2)+0.5 还低 ~24%; (8,4)+0.75 已实测 OOM
   activation_checkpointing: true
-  activation_checkpointing_ratio: 0.65
+  activation_checkpointing_ratio: 0.60
   adaln_type: basis
   adaln_rank: 64
   text_trans:
@@ -554,7 +561,7 @@ training:
     betas: [0.9, 0.95]
     epsilon: 1.0e-8
     weight_decay: 0.005
-  learning_rate: 8.0e-5
+  learning_rate: 7.0e-5
   min_learning_rate: 5.0e-5  # cosine 终点；warmup 仍从 0 升至峰值
   weight_decay: 0.005
   lr_scheduler: cosine
@@ -562,13 +569,9 @@ training:
   gradient_accumulation_steps: 2
   checkpointing_steps: 2000
   state_checkpoints_keep: 1
-  # init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_giga_dataset_20261201/checkpoints/weights/step-00054000.safetensors  # 2026-12-03 · 新数据实验仅继承模型权重
-  # init_from_strict: true
-  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/checkpoints/weights/step-00162000.safetensors  # 2026-12-14 · 8卡新跑: 固定只读引用原主训 23:19 最新完整权重
-  init_from_strict: true  # 张量名/形状不齐即 RuntimeError, 禁静默回退
-  resume_mode: none  # 从 step=0 起: 优化器/LR warmup/数据游标全新, 不读本分支任何 checkpoint
-  resume_optimizer: false  # resume_mode=none 下无状态可恢复
-  resume_lr_scheduler: false
+  resume_mode: state  # 从本项目 output_dir/checkpoints/state 下的最新 step 续训，目录为空时停止启动
+  resume_optimizer: true
+  resume_lr_scheduler: true
 
 logging:
   report_to: [console, swanlab]

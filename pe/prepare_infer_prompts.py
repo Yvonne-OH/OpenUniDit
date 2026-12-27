@@ -9,6 +9,7 @@ import sys
 
 from prompt_format import CHECK_SYSTEM, FORMAT_VERSION, SYSTEM
 from qwen_image21 import FORMAT as OFFICIAL_FORMAT, MODEL_ID, ROOT
+from minimax_h3 import FORMAT as H3_FORMAT, MODEL_ID as H3_MODEL_ID
 
 
 def main():
@@ -24,18 +25,28 @@ def main():
     if any(out.iterdir()):
         raise FileExistsError(f"Use a fresh PE output directory: {out}")
     backend = os.environ.get("PE_BACKEND", "adapter")
-    if backend not in ("adapter", "qwen-image-2.1"):
+    standalone = {
+        "qwen-image-2.1": (OFFICIAL_FORMAT, MODEL_ID, "qwen_image21.py"),
+        "h3": (H3_FORMAT, H3_MODEL_ID, "minimax_h3.py"),
+    }
+    if backend != "adapter" and backend not in standalone:
         raise ValueError(f"Unknown PE_BACKEND: {backend}")
-    official = backend == "qwen-image-2.1"
+    official = backend in standalone
     here = Path(__file__).resolve().parent
     profile = os.environ.get("PE_PROFILE") if not official else None
     profile_info = {}
     if profile:
         rules = here / "skills/giga-pe-bench/scripts/expand.py"
         profile_info = {"profile": profile, "profile_sha256": hashlib.sha256(rules.read_bytes()).hexdigest()}
-    expected_format = OFFICIAL_FORMAT if official else FORMAT_VERSION
+    expected_format = standalone[backend][0] if official else FORMAT_VERSION
     if reuse_dir := os.environ.get("PE_REUSE_DIR"):
         source = Path(reuse_dir)
+        if backend == "h3" and not (source / "manifest.json").exists() and (source / "progress.json").is_file():
+            print(f"Resuming H3 captions from {source}", flush=True)
+            worker = ROOT / "env/gwp_qwen35_fast/bin/python"
+            subprocess.run([str(worker), str(here / standalone[backend][2]), str(out), *map(str, args.counts)],
+                           input=json.dumps(prompts, ensure_ascii=False), text=True, check=True)
+            return
         manifest = (source / "manifest.json").read_bytes()
         saved = json.loads(manifest)
         if saved.get("format_version") != expected_format:
@@ -48,8 +59,8 @@ def main():
         rows = saved["prompts"]
         if [row["prompt"] for row in rows] != prompts:
             raise ValueError(f"Original prompts or their order differ from {source}")
-        if official and saved.get("model") != MODEL_ID:
-            raise ValueError(f"Cache does not contain {MODEL_ID}")
+        if official and saved.get("model") != standalone[backend][1]:
+            raise ValueError(f"Cache does not contain {standalone[backend][1]}")
         if not official and os.environ.get("PE_ADAPTER") and Path(os.environ["PE_ADAPTER"]) != Path(saved["adapter"]):
             raise ValueError(f"Requested PE adapter differs from the one in {source}")
         files = {"manifest.json": manifest}
@@ -68,7 +79,7 @@ def main():
         return
     if official:
         worker = ROOT / "env/gwp_qwen35_fast/bin/python"
-        subprocess.run([str(worker), str(here/"qwen_image21.py"), str(out), *map(str, args.counts)],
+        subprocess.run([str(worker), str(here/standalone[backend][2]), str(out), *map(str, args.counts)],
                        input=json.dumps(prompts, ensure_ascii=False), text=True, check=True)
         return
     command = [str(here/"run.sh"), "--stdin"]
