@@ -1,6 +1,7 @@
 # Stage 1 · Qwen3.5-9B 冻结文本编码器 + dense DiT
 stage: stage_1
-output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_packed_init162k_20261215
+# 1228 独立训练，仅继承 EMA 权重，复用 1227 目录下的索引
+output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_init182k_20261228
 seed: 42
 
 distributed:
@@ -79,7 +80,7 @@ components:
     padding_side: right
     enable_thinking: false
     attn_implementation: sdpa
-    max_length: 640
+    max_length: 640  # 与 182000 步 EMA 的文本长度上限一致
     frozen_inference_mode: true
     reference_gdn_cuda_graph: true
     gdn_graph_max_entries: 10
@@ -112,17 +113,17 @@ dataset:
     # - LAION_Aesthetics_1024 # 2026-12-03 removed from training
     - Poster100K
     # - anime_captions # 2026-12-03 removed from training
-    - bg_photo_concepts
+    # - bg_photo_concepts
     # - blip3o-long-caption-wds  # 2026-12-03 removed from training
     # - blip3o-long-caption # 2026-12-03 removed from training
     # - caption3o-xl-v4 # 2026-12-03 removed from training
     # - ffhq_captioned_1024 # 2026-12-03 removed from training
-    - fine_t2i
-    - pexels-advertisement-photography
-    - pexels_aesth_2_1024
-    - qwen-synth-characters-fused
+    # - fine_t2i
+    # - pexels-advertisement-photography
+    # - pexels_aesth_2_1024
+    # - qwen-synth-characters-fused
     # - sa1b_en # 2026-12-03 removed from training
-    - anyword_3m
+    # - anyword_3m
     # - pixelprose_cc12m # 2026-12-03 removed from training
     # - pixelprose_commonpool # 2026-12-03 removed from training
     # - pixelprose_redcaps # 2026-12-03 removed from training
@@ -132,14 +133,14 @@ dataset:
     - GenPoster100K
     # - Text-Render-2M # 2026-12-03 removed from training
     # - moss_synth_sa1b_10h # 2026-12-03 removed from training
-    - FLUX-Reason-6M
+    # - FLUX-Reason-6M
     # - JourneyDB
-    - moss_synth
-    - moss_synth_eval100k
-    - h3image_synth_webcap_10h
+    # - moss_synth
+    # - moss_synth_eval100k
+    # - h3image_synth_webcap_10h
     # - moss_synth_300k_48h # 2026-12-03 removed from training
     # moss_synth_mn: 2026-11-27 新增, 133,635 张 (源 148k, Qwen3.5-9B 筛选保留 90.3%), 1024x1024, 40G, 已重新 caption
-    - moss_synth_mn  # 2026-11-27
+    # - moss_synth_mn  # 2026-11-27
     # BreakpointGrounding55M 美学分桶 (bpg55m, t2i 长描述):
     # aes525_575 ×10 parts (2026-11-26 ~11-27), aes575 ×6 parts (2026-11-26 ~11-27)
     # 剩余 aes475_525/aeslt4.75 在 NFS 转换中, rsync 到 PFS 后才可加
@@ -166,6 +167,15 @@ dataset:
     - WallpaperCrawl4  # 2026-12-14 · 53,468 张 (384 shards)
     - WallpaperCrawl5  # 2026-12-14 · 20,989 张 (222 shards)
     - WallpaperCrawl6  # 2026-12-14 · 40,028 张 (351 shards)
+    # 🏷️ 2026-12-28 16:37:48 快照 · Gemini 英文标注图文 · 488,743 张 / 238 shards（237 × 2,048 + 1 × 3,367）
+    # 📍 /home/jovyan/pfs/data/public/image_data/ 下的 bilibili_covers/bili、movie_covers 六源及 WC2 已获取补池，按原图 SHA-256 去重。
+    # 🌄 WC2 取自 /home/jovyan/pfs/users/zhanqian.wu/exp/wallpaper_pipeline/incoming/shard-00004/shard-00004.tar。
+    # 📋 /home/jovyan/pfs/users/zhanqian.wu/exp/wallpaper_pipeline/delta_20261222/repack_20261228_163748/train_manifest.jsonl · 按来源和分辨率的统计见同目录 stats.json、resolution.json。
+    # 📐 入训图像长边 512–16581 px：<1024 73,186，1024–2047 325,979，2048–4095 83,707，≥4096 5,871。
+    # 🎞️ 全部来源：B 站 386,315、douban 7,314、maoyan 1,601、mtime 2,489、moviemovie 46、moviefone 4、imdb 90,972、WC2 2。IMDb 超限 1 张由 10125×14999 等比缩至 9991×14800，原图保留。
+    - BiliCovers_Gemini_20261228_163748  # 📺 2026-12-28 · B 站封面 382,976 张（187 shards）
+    - MovieCovers_Gemini_20261228_163748  # 🎬 2026-12-28 · 电影封面 102,400 张（50 shards）
+    - GeminiCoversTopup_20261228_163748  # 🧩 2026-12-28 · 合并尾片 3,367 张（1 shard），原 B 站末片 2,048 + 尾批 1,319 全纳入（B 站 1,291、IMDb 26、WC2 2）
     - rednote_curated  # 2026-12-14 · 小红书原图精选 298 张 (已转 tar/parquet, 长 caption)
   t2i_edit_database_path: /home/jovyan/pfs/data/public/image_data
   t2i_edit_sources_t2i_mode:
@@ -201,208 +211,208 @@ dataset:
       # - cap9b_20261121_production_v1/part-00006  # 2026-12-03 removed from training
       # - cap9b_20261121_production_v1/part-00007  # 2026-12-03 removed from training
       # - cap9b_20261121_production_v1/part-00008  # 2026-12-03 removed from training
-      - delta_frames/part-00000
+      # - delta_frames/part-00000
       - seedance_reference_images/part-00000  # 2026-12-01
       - seedance_reference_images/part-00001
       - spider/part-00000
       - spider/part-00001  # 2026-12-01
-      - vendor_tuoshu/part-00000
-      - vendor_tuoshu/part-00001  # 2026-12-01
-      # 2026-12-01 后续候选，本轮不启用；启用前需完成长短 caption 统一预处理及完整性核验。
-      - vendor_tuoshu/part-00002  # 2026-12-04 已迁入 488/488，待长短 caption 预处理
-      - vendor_tuoshu/part-00003  # 2026-12-04 已迁入 404/488，待迁移补齐及长短 caption 预处理
+      # - vendor_tuoshu/part-00000
+      # - vendor_tuoshu/part-00001  # 2026-12-01
+      # # 2026-12-01 后续候选，本轮不启用；启用前需完成长短 caption 统一预处理及完整性核验。
+      # - vendor_tuoshu/part-00002  # 2026-12-04 已迁入 488/488，待长短 caption 预处理
+      # - vendor_tuoshu/part-00003  # 2026-12-04 已迁入 404/488，待迁移补齐及长短 caption 预处理
       # ⚠️ 2026-12-27 · 已从 NFS 迁入 PFS (giga_pipeline/vendor_tuoshu, 共 180 part / 3TB, 07476~07655),
       # 尚未训练接入: 需先完成长短 caption 预处理并运行 tools/prepare_giga_dataset.py 重建索引后才能启用。
-      # - vendor_tuoshu/part-07476  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07477  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07478  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07479  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07480  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07481  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07482  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07483  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07484  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07485  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07486  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07487  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07488  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07489  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07490  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07491  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07492  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07493  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07494  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07495  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07496  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07497  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07498  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07499  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07500  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07501  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07502  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07503  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07504  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07505  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07506  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07507  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07508  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07509  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07510  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07511  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07512  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07513  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07514  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07515  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07516  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07517  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07518  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07519  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07520  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07521  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07522  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07523  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07524  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07525  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07526  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07527  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07528  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07529  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07530  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07531  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07532  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07533  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07534  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07535  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07536  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07537  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07538  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07539  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07540  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07541  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07542  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07543  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07544  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07545  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07546  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07547  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07548  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07549  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07550  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07551  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07552  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07553  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07554  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07555  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07556  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07557  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07558  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07559  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07560  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07561  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07562  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07563  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07564  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07565  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07566  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07567  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07568  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07569  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07570  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07571  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07572  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07573  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07574  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07575  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07576  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07577  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07578  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07579  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07580  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07581  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07582  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07583  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07584  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07585  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07586  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07587  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07588  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07589  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07590  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07591  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07592  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07593  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07594  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07595  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07596  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07597  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07598  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07599  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07600  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07601  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07602  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07603  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07604  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07605  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07606  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07607  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07608  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07609  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07610  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07611  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07612  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07613  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07614  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07615  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07616  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07617  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07618  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07619  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07620  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07621  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07622  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07623  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07624  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07625  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07626  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07627  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07628  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07629  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07630  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07631  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07632  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07633  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07634  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07635  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07636  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07637  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07638  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07639  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07640  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07641  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07642  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07643  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07644  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07645  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07646  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07647  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07648  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07649  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07650  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07651  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07652  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07653  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07654  # 2026-12-27 加入, 还没有训练 ⚠️
-      # - vendor_tuoshu/part-07655  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07476  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07477  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07478  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07479  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07480  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07481  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07482  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07483  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07484  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07485  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07486  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07487  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07488  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07489  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07490  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07491  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07492  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07493  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07494  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07495  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07496  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07497  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07498  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07499  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07500  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07501  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07502  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07503  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07504  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07505  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07506  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07507  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07508  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07509  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07510  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07511  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07512  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07513  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07514  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07515  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07516  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07517  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07518  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07519  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07520  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07521  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07522  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07523  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07524  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07525  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07526  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07527  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07528  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07529  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07530  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07531  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07532  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07533  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07534  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07535  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07536  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07537  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07538  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07539  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07540  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07541  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07542  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07543  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07544  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07545  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07546  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07547  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07548  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07549  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07550  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07551  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07552  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07553  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07554  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07555  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07556  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07557  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07558  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07559  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07560  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07561  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07562  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07563  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07564  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07565  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07566  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07567  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07568  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07569  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07570  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07571  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07572  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07573  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07574  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07575  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07576  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07577  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07578  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07579  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07580  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07581  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07582  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07583  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07584  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07585  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07586  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07587  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07588  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07589  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07590  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07591  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07592  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07593  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07594  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07595  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07596  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07597  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07598  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07599  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07600  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07601  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07602  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07603  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07604  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07605  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07606  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07607  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07608  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07609  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07610  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07611  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07612  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07613  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07614  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07615  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07616  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07617  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07618  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07619  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07620  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07621  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07622  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07623  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07624  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07625  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07626  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07627  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07628  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07629  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07630  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07631  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07632  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07633  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07634  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07635  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07636  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07637  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07638  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07639  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07640  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07641  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07642  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07643  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07644  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07645  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07646  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07647  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07648  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07649  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07650  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07651  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07652  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07653  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07654  # 2026-12-27 加入, 还没有训练 ⚠️
+      - vendor_tuoshu/part-07655  # 2026-12-27 加入, 还没有训练 ⚠️
       # ⚠️ 警告 1227 加入训练（2026-12-27）· 401 个分片，1,198,613 张图，双版 Caption。
       # _watermark 包含水印补标，Spider 和手部另含美学分 > 5.25 的补收图。后续续产会改变数据签名。
-      # - bilibili_covers/part-00000  # 1227 加入训练 · 655,768 张
-      # - bilibili_covers_watermark/part-00000  # 1227 加入训练 · 57,939 张
-      # - movie_covers/part-00000  # 1227 加入训练 · 127,118 张
-      # - movie_covers_watermark/part-00000  # 1227 加入训练 · 8,380 张
-      # - 1130spider/part-00000  # 1227 加入训练 · 275,661 张
-      # - 1130spider_watermark/part-00000  # 1227 加入训练 · 68,727 张
-      # - 1207hands/part-00000  # 1227 加入训练 · 2,812 张
-      # - 1207hands_watermark/part-00000  # 1227 加入训练 · 2,208 张
+      - bilibili_covers/part-00000  # 1227 加入训练 · 655,768 张
+      - bilibili_covers_watermark/part-00000  # 1227 加入训练 · 57,939 张
+      - movie_covers/part-00000  # 1227 加入训练 · 127,118 张
+      - movie_covers_watermark/part-00000  # 1227 加入训练 · 8,380 张
+      - 1130spider/part-00000  # 1227 加入训练 · 275,661 张
+      - 1130spider_watermark/part-00000  # 1227 加入训练 · 68,727 张
+      - 1207hands/part-00000  # 1227 加入训练 · 2,812 张
+      - 1207hands_watermark/part-00000  # 1227 加入训练 · 2,208 张
       
       # 迁移进度快照（用户提供，北京时间 2026-12-01 20:45:29 容量保护停止）：
       # delta_frames 182/182；spider 824/824；seedance_reference_images 668/756；vendor_tuoshu 1229/5324。
@@ -424,47 +434,47 @@ dataset:
       timeout: 8
     caption_mode: long_and_short  # 2026-12-02: each image contributes long + short samples
     sources:
-    - name: center_fixed4096_production_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · 生产直出 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/production/all_parts.yaml
-    - name: center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · window5 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/cap9b_window5_20261125/all_parts.yaml
-    - name: center_fixed4096_production_spider  # 2026-12-03 · spider · 生产直出 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/production/all_parts.yaml
-    - name: center_fixed4096_history_cap9b_window5_20261125_spider  # 2026-12-03 · spider · window5 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/cap9b_window5_20261125/all_parts.yaml
-    - name: center_fixed4096_production_delta_frames  # 2026-12-03 · delta_frames · 生产直出 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/production/all_parts.yaml
-    - name: center_fixed4096_history_cap9b_window5_20261125_delta_frames  # 2026-12-03 · delta_frames · window5 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/cap9b_window5_20261125/all_parts.yaml
-    - name: center_fixed4096_history_cap9b_window5_20261125_wukong  # 2026-12-03 · wukong · window5 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/cap9b_window5_20261125/all_parts.yaml
-    - name: center_fixed4096_history_center_caption_v1_wukong  # 2026-12-03 · wukong · center_caption_v1 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/center_caption_v1/all_parts.yaml
-    - name: center_fixed4096_history_cap9b_window5_20261125_danqing  # 2026-12-03 · danqing · window5 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/cap9b_window5_20261125/all_parts.yaml
-    - name: center_fixed4096_history_center_caption_v1_danqing  # 2026-12-03 · danqing · center_caption_v1 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/center_caption_v1/all_parts.yaml
-    - name: center_fixed4096_history_cap9b_window5_20261125_eight_lang_v2  # 2026-12-03 · eight_lang_v2 · window5 历史合包 · 长短 caption 各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/eight_lang_v2/cap9b_window5_20261125/all_parts.yaml
-    - name: center_text_synth_5090_20m_v1_seed731919  # 2026-12-03 · 八语合成文字 2,000 万张 · seed 731919 · 英文、中文、原语种各 1 条
-      enabled: true  # 2026-12-03 · 整个来源开关
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/text_synth_5090_20m_v1/production_seed731919_20m/all_parts.yaml
-      caption_mode: multilingual
-    - name: center_short_caption_5to15_images_v1
-      enabled: true
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/short_caption_5to15_images_v1/all_parts.yaml
-      caption_mode: long  # 每图仅读取 caption 中的一条短描述
+    # - name: center_fixed4096_production_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · 生产直出 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/production/all_parts.yaml
+    # - name: center_fixed4096_history_cap9b_window5_20261125_vendor_tuoshu  # 2026-12-03 · vendor_tuoshu · window5 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/vendor_tuoshu/cap9b_window5_20261125/all_parts.yaml
+    # - name: center_fixed4096_production_spider  # 2026-12-03 · spider · 生产直出 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/production/all_parts.yaml
+    # - name: center_fixed4096_history_cap9b_window5_20261125_spider  # 2026-12-03 · spider · window5 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/spider/cap9b_window5_20261125/all_parts.yaml
+    # - name: center_fixed4096_production_delta_frames  # 2026-12-03 · delta_frames · 生产直出 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/production/all_parts.yaml
+    # - name: center_fixed4096_history_cap9b_window5_20261125_delta_frames  # 2026-12-03 · delta_frames · window5 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/delta_frames/cap9b_window5_20261125/all_parts.yaml
+    # - name: center_fixed4096_history_cap9b_window5_20261125_wukong  # 2026-12-03 · wukong · window5 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/cap9b_window5_20261125/all_parts.yaml
+    # - name: center_fixed4096_history_center_caption_v1_wukong  # 2026-12-03 · wukong · center_caption_v1 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/wukong/center_caption_v1/all_parts.yaml
+    # - name: center_fixed4096_history_cap9b_window5_20261125_danqing  # 2026-12-03 · danqing · window5 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/cap9b_window5_20261125/all_parts.yaml
+    # - name: center_fixed4096_history_center_caption_v1_danqing  # 2026-12-03 · danqing · center_caption_v1 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/danqing/center_caption_v1/all_parts.yaml
+    # - name: center_fixed4096_history_cap9b_window5_20261125_eight_lang_v2  # 2026-12-03 · eight_lang_v2 · window5 历史合包 · 长短 caption 各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/eight_lang_v2/cap9b_window5_20261125/all_parts.yaml
+    # - name: center_text_synth_5090_20m_v1_seed731919  # 2026-12-03 · 八语合成文字 2,000 万张 · seed 731919 · 英文、中文、原语种各 1 条
+    #   enabled: true  # 2026-12-03 · 整个来源开关
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/text_synth_5090_20m_v1/production_seed731919_20m/all_parts.yaml
+    #   caption_mode: multilingual
+    # - name: center_short_caption_5to15_images_v1
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_bos_fixed4096_text20m_20261203/bos_batches/short_caption_5to15_images_v1/all_parts.yaml
+    #   caption_mode: long  # 每图仅读取 caption 中的一条短描述
     - name: bos_20261214_production_Taisu  # 2026-12-14 新加入
       enabled: true
       batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_Taisu/all_parts.yaml
@@ -473,18 +483,18 @@ dataset:
       enabled: true
       batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_spider/all_parts.yaml
       caption_mode: long_and_short
-    - name: bos_20261214_production_vendor_tuoshu_mixed  # 2026-12-14 新加入
-      enabled: true
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_vendor_tuoshu_mixed/all_parts.yaml
-      caption_mode: long_and_short
-    - name: bos_20261214_production_websight_v02  # 2026-12-14 新加入
-      enabled: true
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_websight_v02/all_parts.yaml
-      caption_mode: long_and_short
-    - name: bos_20261214_repair_cap9b_images_aesthetic_20261123_v1  # 2026-12-14 新加入
-      enabled: true
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_repair_cap9b_images_aesthetic_20261123_v1/all_parts.yaml
-      caption_mode: long_and_short
+    # - name: bos_20261214_production_vendor_tuoshu_mixed  # 2026-12-14 新加入
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_vendor_tuoshu_mixed/all_parts.yaml
+    #   caption_mode: long_and_short
+    # - name: bos_20261214_production_websight_v02  # 2026-12-14 新加入
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_websight_v02/all_parts.yaml
+    #   caption_mode: long_and_short
+    # - name: bos_20261214_repair_cap9b_images_aesthetic_20261123_v1  # 2026-12-14 新加入
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_repair_cap9b_images_aesthetic_20261123_v1/all_parts.yaml
+    #   caption_mode: long_and_short
     - name: bos_20261214_eight_lang_v2_graded_lexicon_1040k_20261126_r1  # 2026-12-14 新加入
       enabled: true
       batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_eight_lang_v2_graded_lexicon_1040k_20261126_r1/all_parts.yaml
@@ -501,10 +511,127 @@ dataset:
       enabled: true
       batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_zh_solid/all_parts.yaml
       caption_mode: multilingual
-    - name: bos_20261214_production_vendor_tuoshu_ins  # 2026-12-14 新加入
+    # - name: bos_20261214_production_vendor_tuoshu_ins  # 2026-12-14 新加入
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_vendor_tuoshu_ins/all_parts.yaml
+    #   caption_mode: long_and_short
+    # ⚠️ 1227 加入训练 · 2026-12-27 BOS 增量，按 TAR 路径与旧清单排重，未做跨库图片去重。
+    # fixed4096/_catalog/ready_fixed4096.csv 快照 SHA256 b314b7024a686041b2b7da4fc3355ba9b9e58ed67f092c1112270afe326d4983
+    # 排除 202 history 全部 6,969 包（cap9b_20261121_production_v1 视频抽帧）。
+    # 以下 fixed4096 新增 84,941 包 / 347,918,336 张，长短标注各一条。编号为增量批次，非原 part 编号。
+    # ima history = cap9b_images_aesthetic_20261123_v1，win history = cap9b_window5_20261125。
+    # ⚠️ 1227 暂不启用 synthetic_world 下两类 training 成品，共 558 包 / 2,285,568 张，每图两条样本（caption 自然语言 + caption_structured 原始 JSON）。
+    # 三维 world23_production_20261227/part-*/training/，路线 route_planning_20261227_v2/*/part-*/training/，排除 v1 和场景素材。
+    - name: bos_1227_center_caption_v1  # 1227 加入训练 · center_caption_v1 · 803 包 / 3,289,088 张
       enabled: true
-      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_vendor_tuoshu_ins/all_parts.yaml
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_center_caption_v1/all_parts.yaml
       caption_mode: long_and_short
+    - name: bos_1227_ima_history_01  # 1227 加入训练 · cap9b_images_aesthetic_20261123_v1 · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_ima_history_01/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_ima_history_02  # 1227 加入训练 · cap9b_images_aesthetic_20261123_v1 · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_ima_history_02/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_ima_history_03  # 1227 加入训练 · cap9b_images_aesthetic_20261123_v1 · 808 包 / 3,309,568 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_ima_history_03/all_parts.yaml
+      caption_mode: long_and_short
+    # - name: bos_1227_route_planning_20261227_v2  # ⚠️ 1227 暂不启用 · 路线规划 v2 · 292 包 / 1,196,032 张
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_route_planning_20261227_v2/all_parts.yaml
+    #   caption_mode: long_and_structured
+    - name: bos_1227_seedance_reference_images  # 1227 加入训练 · seedance_reference_images · 1,359 包 / 5,566,464 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_seedance_reference_images/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_flickr_01  # 1227 加入训练 · vendor_tuoshu/flickr · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_flickr_01/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_flickr_02  # 1227 加入训练 · vendor_tuoshu/flickr · 3,819 包 / 15,642,624 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_flickr_02/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_01  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_01/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_02  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_02/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_03  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_03/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_04  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_04/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_05  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_05/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_06  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_06/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_07  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_07/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_08  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_08/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_09  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_09/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_10  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_10/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_11  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_11/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_12  # 1227 加入训练 · vendor_tuoshu/ins · 4,096 包 / 16,777,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_12/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_13  # 1227 加入训练 · vendor_tuoshu/ins · 2,846 包 / 11,657,216 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_13/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_mixed  # 1227 加入训练 · vendor_tuoshu/mixed · 1,539 包 / 6,303,744 张
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_mixed/all_parts.yaml
+      caption_mode: long_and_short
+    # 2026-12-28 停用 win_history 01–04，保留清单和原始数据，不参与训练。
+    # - name: bos_1227_win_history_01  # 1227 加入训练 · cap9b_window5_20261125 · 4,096 包 / 16,777,216 张
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_win_history_01/all_parts.yaml
+    #   caption_mode: long_and_short
+    # - name: bos_1227_win_history_02  # 1227 加入训练 · cap9b_window5_20261125 · 4,096 包 / 16,777,216 张
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_win_history_02/all_parts.yaml
+    #   caption_mode: long_and_short
+    # - name: bos_1227_win_history_03  # 1227 加入训练 · cap9b_window5_20261125 · 4,096 包 / 16,777,216 张
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_win_history_03/all_parts.yaml
+    #   caption_mode: long_and_short
+    # - name: bos_1227_win_history_04  # 1227 加入训练 · cap9b_window5_20261125 · 39 包 / 159,744 张
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_win_history_04/all_parts.yaml
+    #   caption_mode: long_and_short
+    # - name: bos_1227_world23  # ⚠️ 1227 暂不启用 · 三维场景 world23 · 266 包 / 1,089,536 张
+    #   enabled: true
+    #   batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_world23/all_parts.yaml
+    #   caption_mode: long_and_structured
+    # 1227 BOS 增量结束
     block_samples: 128
     block_bytes: 16777216
     cache_dir: /tmp/giga-bos-mixed-cache
@@ -552,7 +679,7 @@ dataset:
   tar_locality:
     enabled: true
     block_samples: 128
-  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_packed8_20261214/dataset_index_cache  # 2026-12-15 · 显式复用 packed8 已验收索引缓存
+  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_resume148k_20261227/dataset_index_cache  # 1227 复制旧分区，预建增量及合并索引
   buckets:
     - 256_square
     - 256x192
@@ -769,32 +896,36 @@ training:
     betas: [0.9, 0.95]
     epsilon: 1.0e-8
     weight_decay: 0.005
-  learning_rate: 8.0e-5
-  min_learning_rate: 5.0e-5  # cosine 终点；warmup 仍从 0 升至峰值
+  learning_rate: 7.0e-5
+  min_learning_rate: 2.0e-5  # 新数据余弦衰减终点
   weight_decay: 0.005
   lr_scheduler: cosine
-  lr_warmup_steps: 500
+  lr_follow_data_cursor: true  # 余弦调度跟随新实验进度
+  lr_warmup_steps: 1  # 新数据首步即达到 7e-5
   gradient_accumulation_steps: 3
   checkpointing_steps: 2000
   state_checkpoints_keep: 1
   # 按 output_dir 末级目录隔离实验。留空关闭。PFS 空间不足或写入失败时全卡改存 NFS。
   checkpoint_fallback_root: /mnt/nfs/users/zhanqian.wu/exp/giga_exp_image
   checkpoint_min_free_gib: 160  # PFS 可用空间低于此值时直接用 NFS，0 只在写失败后切换
-  resume_mode: state  # 从本项目最新完整 DeepSpeed state 续训
-  resume_optimizer: true
-  resume_lr_scheduler: true
+  data_cursor_start: auto  # 新实验 step=0，随后跟随本实验游标
+  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_packed_init162k_20261215/checkpoints/ema/step-00182000.safetensors
+  init_from_strict: true
+  resume_mode: auto  # 首次从 0 开始，后续只查本实验的权重快照
+  resume_optimizer: false
+  resume_lr_scheduler: false
 
 logging:
   report_to: [console, swanlab]
   log_every_n_steps: 5
   save_samples: true
   swanlab:
-    new_run_on_restart: false  # 复用 output_dir/swanlab/run.json 里的 run id (lucas-oh/giga-exp-image/940f441222bd4196955f)
+    new_run_on_restart: false  # 在新目录创建独立 run，后续重启复用
     enabled: true
     api_key: Dit2ngq8iuiGfUkI88e5b  # 安全环境，必须保留 【⚠️ DO NOT REMOVE】
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_packed_init162k_20261215
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_init182k_20261228
   wandb:
     enabled: false
     project: giga-exp-image
-    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_packed_init162k_20261215
+    name: giga_exp_image_stage_1_5b_qwen35_9b_tar_init182k_20261228

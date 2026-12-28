@@ -72,6 +72,27 @@ class Captions(unittest.TestCase):
    p.write_bytes(b'corrupt')
    with self.assertRaises(ValueError):build_rows(load_sources(cfg))
 
+ def test_long_and_structured_preserves_json_and_requires_both_views(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   path = Path(tmp) / 'world.json'
+   structured = '{"scene":"三维", "labels":["起点","终点"]}'
+   image = dict(off=512, size=20, w=512, h=512, sha256='b'*64,
+                caption='A route map', caption_medium='unused', caption_structured=structured)
+   path.write_text(json.dumps(dict(shards=[dict(bucket='b', key='world/x.tar', rows=[image])])))
+   cfg = dict(caption_mode='long_and_short', sources=[
+       dict(name='world', manifest=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            caption_mode='long_and_structured')])
+   sources = load_sources(cfg)
+   rows = _BosRows(SimpleNamespace(bos_sources=sources, bos_config=cfg, read_stats={}))
+   self.assertEqual(len(rows), 2)
+   a, b = list(rows)
+   self.assertEqual([a['caption'], b['caption']], [image['caption'], structured])
+   self.assertEqual(a['image_path'], b['image_path'])
+   self.assertNotEqual(a['sample_id'], b['sample_id'])
+   del sources[0][2]['shards'][0]['rows'][0]['caption_structured']
+   with self.assertRaisesRegex(ValueError, 'caption_structured'):
+    build_rows(sources)
+
  def test_multilingual_source_override_counts_three_views(self):
   with tempfile.TemporaryDirectory() as tmp:
    path = Path(tmp) / 'text.json'

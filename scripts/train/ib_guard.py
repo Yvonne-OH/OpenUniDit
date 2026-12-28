@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 LAUNCH = HERE / "train_giga_exp_stage_1_5b_qwen35_9b_tar.sh"
@@ -26,6 +27,49 @@ BOOT = 300
 DRAIN = 120
 STABLE = 3
 STOP = False
+
+
+def read_init_path(path, python=None):
+    """Read only initialization settings. Platform plugins may print to stdout."""
+    if python is None:
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            python = HERE.parents[3] / "env/gwp/bin/python"
+        else:
+            training = yaml.safe_load(path.read_text(encoding="utf-8"))["training"]
+    if python is not None:
+        script = """
+import json, sys, yaml
+with open(sys.argv[1], encoding="utf-8") as f:
+    training = yaml.safe_load(f)["training"]
+with open(sys.argv[2], "x", encoding="utf-8") as f:
+    json.dump({k: training[k] for k in ("init_from", "resume_mode") if k in training}, f)
+"""
+        with tempfile.TemporaryDirectory(prefix="ib-guard-") as folder:
+            result = Path(folder) / "settings.json"
+            subprocess.run([str(python), "-c", script, str(path), str(result)],
+                           check=True, stdout=subprocess.DEVNULL, timeout=60)
+            training = json.loads(result.read_text(encoding="utf-8"))
+    if training.get("resume_mode", "auto") in ("auto", "none"):
+        return training.get("init_from")
+    return None
+
+
+def read_output_dir(path):
+    text = path.read_text(encoding="utf-8")
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        # Some supervisors run in the base image before gwp is activated.
+        matches = re.findall(r"(?m)^output_dir:[ \t]+(/\S+)[ \t]*(?:#.*)?$", text)
+        value = matches[0] if len(matches) == 1 else None
+    else:
+        cfg = yaml.safe_load(text)
+        value = cfg.get("output_dir") if isinstance(cfg, dict) else None
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError(f"{path}: expected an absolute output_dir")
+    return Path(value)
 
 
 def read(path):
@@ -61,6 +105,18 @@ def probe(root=SYS, count=8):
             reason = "missing"
         bad.append(dev + ":1/" + reason)
     return bad
+
+
+def startup_plan(out, world, init_path=None):
+    if init_path is not None and not (out / "checkpoints/state/latest").exists():
+        base = out / "checkpoints"
+        if any(base.glob("*/step-*")):
+            raise ValueError("Incomplete existing checkpoint, refusing to start over")
+        path = Path(init_path)
+        if not path.is_absolute() or not path.is_file() or not path.stat().st_size:
+            raise ValueError("Invalid init_from")
+        return dict(step=0, shards=0, weights_only=False, init_from=str(path))
+    return checkpoint(out, world)
 
 
 def checkpoint(out, world):
@@ -207,7 +263,7 @@ def decide(c, reports, now, args, out, master, base):
         if not addr:
             return change("halt","no_master")
         try:
-            plan = checkpoint(out, len(active)*8)
+            plan = startup_plan(out, len(active)*8, getattr(args, "init_path", None))
         except (OSError,ValueError):
             return change("halt","checkpoint")
         c["plan"] = plan
@@ -401,7 +457,9 @@ if __name__=="__main__":
         sys.exit(bool(errors))
     if os.getenv("CONFIG") or os.getenv("GIGA_RUN_ID") or any(os.getenv(k)=="1" for k in ("GIGA_CHECK_ONLY","GIGA_DRY_RUN")):
         sys.exit("Guard requires the standard stage-1 config and run directory")
-    output=Path(re.search(r"(?m)^output_dir:\s*(/\S+)\s*$",CONFIG.read_text())[1])
+    output = read_output_dir(CONFIG)
+    if int(os.environ.get("RANK", "0")) == 0 and not (output / "checkpoints/state/latest").exists():
+        args.init_path = read_init_path(CONFIG)
     for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
         signal.signal(sig,interrupt)
     sys.exit(guarded(args,output))

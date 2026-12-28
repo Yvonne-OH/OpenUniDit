@@ -14,6 +14,7 @@ from data.sdk.limits import MAX_IMAGE_BYTES
 _CAPTION_FIELDS = {
     'long': (('long', 'caption'),),
     'long_and_short': (('long', 'caption'), ('short', 'caption_medium')),
+    'long_and_structured': (('long', 'caption'), ('structured', 'caption_structured')),
     'multilingual': (('en', 'caption'), ('zh', 'caption_zh'), ('native', 'caption_native')),
 }
 

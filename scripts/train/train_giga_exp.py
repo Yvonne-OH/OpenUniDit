@@ -508,7 +508,9 @@ def set_lr(optimizer, engine_optimizer, step, training_cfg):
     if not 0.0 <= minimum <= base:
         raise ValueError("min_learning_rate must be between 0 and learning_rate")
     warmup = int(training_cfg.get("lr_warmup_steps", 0))
-    total = int(training_cfg["total_steps"])
+    origin = int(training_cfg.get("_lr_origin_step", 0))
+    step -= origin
+    total = int(training_cfg["total_steps"]) - origin
     if warmup > 0 and step <= warmup:
         lr = base * step / warmup
     else:
@@ -1857,6 +1859,9 @@ def main(cleanup):
     logger.info("Data cursor start=%s dataset_origin_step=%d global_step=%d remaining_updates=%d",
                 cfg["training"].get("data_cursor_start", "auto"), data_origin_step, step, max_steps - step)
     cfg["training"]["total_steps"] = max_steps
+    if cfg["training"].get("lr_follow_data_cursor", False):
+        cfg["training"]["_lr_origin_step"] = data_origin_step
+        logger.info("LR data origin=%d schedule_steps=%d", data_origin_step, max_steps - data_origin_step)
     if step > max_steps:
         raise ValueError(f"恢复 step={step} 超过 {max_epochs} epoch 的总步数 {max_steps}")
     engine.giga_ready_pipeline_enabled = bool(cfg["training"].get("ready_data_pipeline", False))

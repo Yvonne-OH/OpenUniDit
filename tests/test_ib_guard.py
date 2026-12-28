@@ -10,6 +10,44 @@ def fake(root):
         for k,v in dict(state="4: ACTIVE",phys_state="5: LinkUp",rate="400 Gb/sec (4X NDR)",link_layer="InfiniBand").items():
             (p/k).write_text(v)
 
+class OutputDirTest(unittest.TestCase):
+    def test_init_path_noisy_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "stage.yaml"
+            wrapper = Path(tmp) / "python"
+            wrapper.write_text('#!/bin/sh\necho plugin-start\n"' + sys.executable +
+                               '" "$@" || exit $?\necho plugin-exit\n')
+            wrapper.chmod(0o700)
+            for mode, expected in (("auto", "/pfs/ema"), ("state", None)):
+                config.write_text(f"training:\n  init_from: /pfs/ema\n  resume_mode: {mode}\n")
+                self.assertEqual(g.read_init_path(config, wrapper), expected)
+                self.assertEqual(g.read_init_path(config), expected)
+
+    def test_new_experiment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            init = out / "seed.safetensors"
+            with self.assertRaises(ValueError):
+                g.startup_plan(out, 256, init)
+            init.write_bytes(b"weights")
+            self.assertEqual(g.startup_plan(out, 256, init)["step"], 0)
+            (out / "checkpoints/state/step-2000").mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                g.startup_plan(out, 256, init)
+
+
+    def test_output_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            for suffix in ("", "  # 1227 独立目录"):
+                path.write_text("output_dir: /pfs/run" + suffix + "\nseed: 42\n")
+                self.assertEqual(g.read_output_dir(path), Path("/pfs/run"))
+            for text in ("seed: 42", "output_dir: relative", "output_dir: null"):
+                path.write_text(text)
+                with self.assertRaisesRegex(ValueError, "output_dir"):
+                    g.read_output_dir(path)
+
+
 class Guard(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()

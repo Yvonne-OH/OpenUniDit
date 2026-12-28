@@ -40,6 +40,17 @@ class LearningRateScheduleTests(unittest.TestCase):
         self.assertTrue(all(5e-5 <= v <= 1e-4 for v in values))
         self.assertTrue(all(a >= b for a, b in zip(values, values[1:])))
 
+    def test_new_data_phase_cosine(self):
+        cfg = dict(learning_rate=7e-5, min_learning_rate=2e-5, lr_warmup_steps=1,
+                   _lr_origin_step=182000, total_steps=550532)
+        opt = SimpleNamespace(param_groups=[{}, {"_lr_scale": 3.0}])
+        for step in (182001, 184001, 367000, 550532):
+            local = dict(cfg, _lr_origin_step=0, total_steps=368532)
+            self.assertEqual(set_lr(opt, opt, step, cfg), set_lr(opt, opt, step - 182000, local))
+        self.assertEqual(set_lr(opt, opt, 182001, cfg), 7e-5)
+        self.assertAlmostEqual(opt.param_groups[1]["lr"], 2.1e-4)
+        self.assertEqual(set_lr(opt, opt, 550532, cfg), 2e-5)
+
     def test_invalid_floor(self):
         for minimum in [-1e-5, 2e-4, float("nan")]:
             with self.subTest(minimum=minimum), self.assertRaises(ValueError):
