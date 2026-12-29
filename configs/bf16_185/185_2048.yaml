@@ -515,7 +515,7 @@ dataset:
     enabled: true
     block_samples: 128
   index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bf16_185_2048/dataset_index_cache
-  # 主分辨率目标 87%，历史桶合计 13%。实际占比受各桶可用样本量限制。
+  # 主分辨率目标 85%，历史桶合计 15%。实际占比受各桶可用样本量限制。
   buckets:
   - 2048_square
   - 1920x1088
@@ -528,10 +528,10 @@ dataset:
   - 512x384
   - 384x512
   bucket_sampling_weights:
-    2048_square: 0.8700
+    2048_square: 0.8500
     1920x1088: 0.0500
-    1280x720: 0.0300
-    1024_square: 0.0300
+    1280x720: 0.0400
+    1024_square: 0.0400
     256_square: 0.0003
     256x192: 0.0004
     192x256: 0.0003
