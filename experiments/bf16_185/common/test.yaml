@@ -1,0 +1,148 @@
+components:
+  text_encoder:
+    attn_implementation: sdpa
+    enable_thinking: false
+    frozen_inference_mode: true
+    gdn_graph_max_chunks: 10
+    gdn_graph_max_entries: 10
+    layer: -1
+    local_files_only: true
+    max_length: 2048
+    padding_side: right
+    pretrained_path: ./weights/Qwen3.5-9B
+    reference_gdn_cuda_graph: true
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    tokenizer_path: ./weights/Qwen3.5-9B
+    type: qwen3_5
+    use_chat_template: true
+  wan_vae:
+    local_files_only: true
+    pretrained_path: ./weights/Wan2.2-TI2V-5B-Diffusers
+    subfolder: vae
+    type: AutoencoderKLWan
+dataset: {}
+distributed:
+  backend: deepspeed
+  config: configs/zero2_qwen35_9b_dense_160.json
+  cuda_device_max_connections: 8
+  prescale_gradients: true
+  timeout_seconds: 600
+  world_size: 16
+  zero_optimization:
+    allgather_bucket_size: 500000000
+    overlap_comm: false
+    reduce_bucket_size: 256000000
+    reduce_scatter: false
+ema:
+  decay: 0.9999
+  dtype: float32
+  enabled: true
+  sharded: true
+  update_every: 1
+logging:
+  wandb:
+    enabled: false
+mhc:
+  enabled: false
+  init_mode: transfer
+  mhc_mapping_fp32: true
+  n_streams: 4
+  routing_backend: fused
+  sinkhorn_iters: 20
+model:
+  activation_checkpointing: false
+  activation_checkpointing_ratio: 0.65
+  adaln_rank: 64
+  adaln_type: basis
+  dim: 3840
+  ffn_dim: 11520
+  final_image_only: true
+  fused_ops: true
+  heads: 30
+  in_channels: 48
+  layers: 36
+  out_channels: 48
+  packed_dit: true
+  patch_size:
+  - 1
+  - 1
+  - 1
+  rope_axes_dims:
+  - 16
+  - 48
+  - 48
+  - 16
+  rope_theta: 10000.0
+  text_dim: 4096
+  text_trans:
+    enabled: true
+    heads: 30
+    layers: 2
+monitoring:
+  enabled: false
+  sigma:
+    enabled: false
+output_dir: ./out
+scheduler:
+  dynamic_shift: false
+  logit_std: 1.5
+  num_train_timesteps: 1000
+  shift: 3.0
+  timestep_sampling: logit_normal
+  type: flow_matching
+  validation_shift: 3.0
+seed: 20261228
+training:
+  adam:
+    betas:
+    - 0.9
+    - 0.95
+    enabled: true
+    epsilon: 1.0e-08
+    foreach: false
+    fused: true
+    weight_decay: 0.005
+  batch_size_per_device: 1
+  bos_resume_policy: step
+  cfg_dropout: 0.1
+  checkpoint_fallback_root: null
+  checkpoint_min_free_gib: 160
+  checkpointing_steps: 10000
+  cpu_cfg_dropout: true
+  dataloader_prefetch_factor: 4
+  enabled: true
+  gradient_accumulation_steps: 4
+  init_from: null
+  learning_rate: 8.0e-05
+  lr_scheduler: cosine
+  lr_warmup_steps: 500
+  manual_gc_interval: 0
+  max_epochs: 2
+  min_learning_rate: 5.0e-05
+  mixed_precision: bf16
+  muon:
+    adjust_lr_fn: match_rms_adamw
+    enabled: false
+    learning_rate: 3x
+    momentum: 0.95
+    weight_decay: 0.0
+  num_workers: 2
+  optimizer: adamw
+  prefetch_sorted_first: true
+  prefetch_text_encoding: true
+  qwen_launch_thread: true
+  ready_data_pipeline: true
+  ready_min_batches: 2
+  ready_warmup_timeout_seconds: 180
+  regional_compile: false
+  resume_lr_scheduler: true
+  resume_mode: none
+  resume_optimizer: true
+  sort_microbatches_by_cost: true
+  state_checkpoints_keep: 1
+  t2v_only: true
+  torch_compile: false
+  total_steps: 200000
+  weight_decay: 0.005
+validation:
+  enabled: false
