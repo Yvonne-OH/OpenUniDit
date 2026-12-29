@@ -504,7 +504,7 @@ dataset:
     sample_deadline_seconds: 60
     async_prefetch:
       enabled: true
-      mode: pfs_backed
+      mode: fixed_quota  # PFS 和 BOS 共用加权分桶计划，需新数据游标
       node_shared_cache: true
       download_concurrency_per_node: 64
       read_range: image
@@ -531,15 +531,34 @@ dataset:
     enabled: true
     block_samples: 128
   index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bf16_185_720p_1024/dataset_index_cache
+  # 主分辨率目标 90%，历史桶合计 10%。实际占比受各桶可用样本量限制。
   buckets:
   - 1280x720
   - 1024_square
+  - 256_square
+  - 256x192
+  - 192x256
+  - 512_square
+  - 512x384
+  - 384x512
   bucket_sampling_weights:
-    1280x720: 0.5
-    1024_square: 0.5
+    1280x720: 0.4500
+    1024_square: 0.4500
+    256_square: 0.0015
+    256x192: 0.0020
+    192x256: 0.0015
+    512_square: 0.0400
+    512x384: 0.0300
+    384x512: 0.0250
   bucket_batch_sizes:
     1280x720: 1
     1024_square: 1
+    256_square: 1
+    256x192: 1
+    192x256: 1
+    512_square: 1
+    512x384: 1
+    384x512: 1
 validation:
   enabled: true
   every_n_steps: 2000

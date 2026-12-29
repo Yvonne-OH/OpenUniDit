@@ -8,6 +8,7 @@ import yaml
 from materialize import HERE, ROOT, materialize
 
 BUCKETS = ("1280x720", "1024_square", "1920x1088", "2048_square")
+STAGE1 = ("256_square", "256x192", "192x256", "512_square", "512x384", "384x512")
 SIZES = ((1280, 720), (1024, 1024), (1920, 1088), (2048, 2048))
 ROUNDS = {"r10": (0, 1), "r14": (2,), "r13": (3,)}
 
@@ -22,17 +23,26 @@ def validate(cfg):
     name = spec["round"]
     sizes = ROUNDS[name]
     keys = [BUCKETS[i] for i in sizes]
-    require(list(spec["profiles"]) == cfg["dataset"]["buckets"] == keys, "wrong buckets or order")
+    require(list(spec["profiles"]) == keys, "wrong replay profiles or order")
     require((spec["world_size"], spec["global_batch"], spec["warmup"], spec["measured"])
             == (16, 64, 12, 48), "unsupported window or world size")
     tr, ds, dist = cfg["training"], cfg["dataset"], cfg["distributed"]
+    native = ds["buckets"]
+    expected_buckets = set(keys) | set(BUCKETS[:sizes[0]]) | set(STAGE1)
+    require(len(native) == len(expected_buckets) and set(native) == expected_buckets
+            and native[:len(keys)] == keys, "missing, duplicate or unexpected training buckets")
+    bos = ds.get("bos_dataset", {})
+    prefetch = bos.get("async_prefetch", {})
+    if bos.get("enabled") and prefetch.get("enabled"):
+        require(prefetch.get("mode") == "fixed_quota", "BOS must share the weighted bucket plan")
     require(tr["mixed_precision"] == "bf16" and tr["optimizer"] == "adamw", "precision or optimizer")
     require(dist["world_size"] == 16 and dist["backend"] == "deepspeed", "requires 16 GPUs and DeepSpeed")
     require((tr["batch_size_per_device"], tr["gradient_accumulation_steps"]) == (1, 4)
-            and ds["bucket_batch_sizes"] == dict.fromkeys(keys, 1), "native batch must be 1 x 4")
+            and ds["bucket_batch_sizes"] == dict.fromkeys(native, 1), "native batch must be 1 x 4")
     weights = ds["bucket_sampling_weights"]
-    require(set(weights) == set(keys) and all(weights[k] > 0 for k in keys)
+    require(set(weights) == set(native) and all(weights[k] > 0 for k in native)
             and abs(sum(weights.values()) - 1) < 1e-8, "invalid sampling weights")
+    require(sum(weights[k] for k in keys) > 0.5, "primary buckets must have majority weight")
     template = yaml.safe_load((HERE / "common/test.yaml").read_text())
     model = cfg["model"].copy()
     n = round(model["activation_checkpointing_ratio"] * model["layers"]) if model["activation_checkpointing"] else 0
@@ -91,6 +101,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     config = yaml.safe_load(args.config.read_text())
     selected, indices = validate(config)
-    print("checked", selected, [BUCKETS[i] for i in indices])
+    print("checked", selected, "training buckets", len(config["dataset"]["buckets"]),
+          "replay", [BUCKETS[i] for i in indices])
     if args.dest:
         print("prepared", prepare(config, args.dest))
