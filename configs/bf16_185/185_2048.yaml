@@ -1,0 +1,696 @@
+# OpenUniDit 5B · 16 H800 · BF16 · ZeRO-2 · global batch 64
+# 常规训练使用下方标准字段，1 × 4。离线最快配置由 prepare185.py 单独读取。
+# 初始化沿用仓库 stage_1 的 EMA 182k，请先核对来源与目标目录。
+replay_185:
+  round: r13
+  world_size: 16
+  global_batch: 64
+  warmup: 12
+  measured: 48
+  profiles:
+    2048_square:
+      width: 2048
+      height: 2048
+      micro_batch: 1
+      gradient_accumulation: 4
+      checkpoint_blocks: 24
+      ffn_mode: tail
+      fa3_keep: 24
+      ffn_projection: up
+      ffn_keep: 3
+      prefetch: h2d
+      planar_qkv: false
+      attention_shape: single
+      qk_kernel: vector
+      overlap_comm: true
+      gc_steps: []
+
+# 以下是常规训练配置。仅使用仓库原有的开关。
+stage: stage_1
+output_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bf16_185_2048
+seed: 42
+distributed:
+  backend: deepspeed
+  cuda_device_max_connections: 8
+  prescale_gradients: true
+  zero_optimization:
+    reduce_scatter: false
+    overlap_comm: false
+    reduce_bucket_size: 256000000
+    allgather_bucket_size: 500000000
+  config: configs/zero2_qwen35_9b_dense_160.json
+  world_size: 16
+  timeout_seconds: 14400
+mhc:
+  enabled: false
+  n_streams: 4
+  sinkhorn_iters: 20
+  mhc_mapping_fp32: true
+  init_mode: transfer
+  routing_backend: fused
+monitoring:
+  sigma:
+    enabled: true
+    every_n_steps: 100
+    tensor_every_n_steps: 10
+  enabled: true
+  every_n_steps: 10
+  phase_timings: true
+  per_layer:
+  - 0
+  - 17
+  - 35
+ema:
+  enabled: true
+  decay: 0.9999
+  update_every: 1
+  dtype: float32
+  sharded: true
+model:
+  packed_dit: true
+  fused_ops: true
+  activation_checkpointing: true
+  activation_checkpointing_ratio: 0.75
+  adaln_type: basis
+  adaln_rank: 64
+  text_trans:
+    enabled: true
+    layers: 2
+    heads: 30
+  in_channels: 48
+  out_channels: 48
+  text_dim: 4096
+  final_image_only: true
+  dim: 3840
+  ffn_dim: 11520
+  heads: 30
+  layers: 36
+  rope_theta: 10000.0
+  rope_axes_dims:
+  - 16
+  - 48
+  - 48
+  - 16
+  patch_size:
+  - 1
+  - 1
+  - 1
+components:
+  text_encoder:
+    type: qwen3_5
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    tokenizer_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    local_files_only: true
+    layer: -1
+    padding_side: right
+    enable_thinking: false
+    attn_implementation: sdpa
+    max_length: 2048
+    frozen_inference_mode: true
+    reference_gdn_cuda_graph: true
+    gdn_graph_max_entries: 32
+    gdn_graph_max_chunks: 10
+    use_chat_template: true
+  wan_vae:
+    type: AutoencoderKLWan
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Wan2.2-TI2V-5B-Diffusers
+    subfolder: vae
+    local_files_only: true
+scheduler:
+  type: flow_matching
+  num_train_timesteps: 1000
+  shift: 3.0
+  timestep_sampling: logit_normal
+  logit_std: 1.5
+  dynamic_shift: false
+  validation_shift: 3.0
+dataset:
+  dataset_type: tar_parquet
+  image_training_enabled: true
+  edit_training_enabled: false
+  database_path: /home/jovyan/pfs/data/public/image_data
+  image_sources:
+  - Poster100K
+  - GenPoster100K
+  - aes575_part000
+  - aes575_part001
+  - aes575_part002
+  - aes575_part003
+  - aes575_part004
+  - aes575_part005
+  - QwenImage21-Qwen35-9B-1M-reverse
+  - WallpaperCrawl
+  - WallpaperCrawl2
+  - WallpaperCrawl3
+  - WallpaperCrawl4
+  - WallpaperCrawl5
+  - WallpaperCrawl6
+  - BiliCovers_Gemini_20261228_163748
+  - MovieCovers_Gemini_20261228_163748
+  - GeminiCoversTopup_20261228_163748
+  - rednote_curated
+  t2i_edit_database_path: /home/jovyan/pfs/data/public/image_data
+  t2i_edit_sources_t2i_mode: null
+  synthetic_text_dataset:
+    database_path: /home/jovyan/pfs/data/public/image_data
+    caption_fields:
+    - caption
+    - caption_zh
+    - caption_native
+    deduplicate_captions: true
+    sources:
+    - synthetic_text_qwen35_9b_5m_20261127_curriculum_multilang_v3
+  giga_dataset:
+    database_path: /home/jovyan/pfs/data/public/image_data/giga_pipeline
+    caption_mode: long_and_short
+    sources:
+    - Taisu/part-00000
+    - seedance_reference_images/part-00000
+    - seedance_reference_images/part-00001
+    - spider/part-00000
+    - spider/part-00001
+    - vendor_tuoshu/part-07476
+    - vendor_tuoshu/part-07477
+    - vendor_tuoshu/part-07478
+    - vendor_tuoshu/part-07479
+    - vendor_tuoshu/part-07480
+    - vendor_tuoshu/part-07481
+    - vendor_tuoshu/part-07482
+    - vendor_tuoshu/part-07483
+    - vendor_tuoshu/part-07484
+    - vendor_tuoshu/part-07485
+    - vendor_tuoshu/part-07486
+    - vendor_tuoshu/part-07487
+    - vendor_tuoshu/part-07488
+    - vendor_tuoshu/part-07489
+    - vendor_tuoshu/part-07490
+    - vendor_tuoshu/part-07491
+    - vendor_tuoshu/part-07492
+    - vendor_tuoshu/part-07493
+    - vendor_tuoshu/part-07494
+    - vendor_tuoshu/part-07495
+    - vendor_tuoshu/part-07496
+    - vendor_tuoshu/part-07497
+    - vendor_tuoshu/part-07498
+    - vendor_tuoshu/part-07499
+    - vendor_tuoshu/part-07500
+    - vendor_tuoshu/part-07501
+    - vendor_tuoshu/part-07502
+    - vendor_tuoshu/part-07503
+    - vendor_tuoshu/part-07504
+    - vendor_tuoshu/part-07505
+    - vendor_tuoshu/part-07506
+    - vendor_tuoshu/part-07507
+    - vendor_tuoshu/part-07508
+    - vendor_tuoshu/part-07509
+    - vendor_tuoshu/part-07510
+    - vendor_tuoshu/part-07511
+    - vendor_tuoshu/part-07512
+    - vendor_tuoshu/part-07513
+    - vendor_tuoshu/part-07514
+    - vendor_tuoshu/part-07515
+    - vendor_tuoshu/part-07516
+    - vendor_tuoshu/part-07517
+    - vendor_tuoshu/part-07518
+    - vendor_tuoshu/part-07519
+    - vendor_tuoshu/part-07520
+    - vendor_tuoshu/part-07521
+    - vendor_tuoshu/part-07522
+    - vendor_tuoshu/part-07523
+    - vendor_tuoshu/part-07524
+    - vendor_tuoshu/part-07525
+    - vendor_tuoshu/part-07526
+    - vendor_tuoshu/part-07527
+    - vendor_tuoshu/part-07528
+    - vendor_tuoshu/part-07529
+    - vendor_tuoshu/part-07530
+    - vendor_tuoshu/part-07531
+    - vendor_tuoshu/part-07532
+    - vendor_tuoshu/part-07533
+    - vendor_tuoshu/part-07534
+    - vendor_tuoshu/part-07535
+    - vendor_tuoshu/part-07536
+    - vendor_tuoshu/part-07537
+    - vendor_tuoshu/part-07538
+    - vendor_tuoshu/part-07539
+    - vendor_tuoshu/part-07540
+    - vendor_tuoshu/part-07541
+    - vendor_tuoshu/part-07542
+    - vendor_tuoshu/part-07543
+    - vendor_tuoshu/part-07544
+    - vendor_tuoshu/part-07545
+    - vendor_tuoshu/part-07546
+    - vendor_tuoshu/part-07547
+    - vendor_tuoshu/part-07548
+    - vendor_tuoshu/part-07549
+    - vendor_tuoshu/part-07550
+    - vendor_tuoshu/part-07551
+    - vendor_tuoshu/part-07552
+    - vendor_tuoshu/part-07553
+    - vendor_tuoshu/part-07554
+    - vendor_tuoshu/part-07555
+    - vendor_tuoshu/part-07556
+    - vendor_tuoshu/part-07557
+    - vendor_tuoshu/part-07558
+    - vendor_tuoshu/part-07559
+    - vendor_tuoshu/part-07560
+    - vendor_tuoshu/part-07561
+    - vendor_tuoshu/part-07562
+    - vendor_tuoshu/part-07563
+    - vendor_tuoshu/part-07564
+    - vendor_tuoshu/part-07565
+    - vendor_tuoshu/part-07566
+    - vendor_tuoshu/part-07567
+    - vendor_tuoshu/part-07568
+    - vendor_tuoshu/part-07569
+    - vendor_tuoshu/part-07570
+    - vendor_tuoshu/part-07571
+    - vendor_tuoshu/part-07572
+    - vendor_tuoshu/part-07573
+    - vendor_tuoshu/part-07574
+    - vendor_tuoshu/part-07575
+    - vendor_tuoshu/part-07576
+    - vendor_tuoshu/part-07577
+    - vendor_tuoshu/part-07578
+    - vendor_tuoshu/part-07579
+    - vendor_tuoshu/part-07580
+    - vendor_tuoshu/part-07581
+    - vendor_tuoshu/part-07582
+    - vendor_tuoshu/part-07583
+    - vendor_tuoshu/part-07584
+    - vendor_tuoshu/part-07585
+    - vendor_tuoshu/part-07586
+    - vendor_tuoshu/part-07587
+    - vendor_tuoshu/part-07588
+    - vendor_tuoshu/part-07589
+    - vendor_tuoshu/part-07590
+    - vendor_tuoshu/part-07591
+    - vendor_tuoshu/part-07592
+    - vendor_tuoshu/part-07593
+    - vendor_tuoshu/part-07594
+    - vendor_tuoshu/part-07595
+    - vendor_tuoshu/part-07596
+    - vendor_tuoshu/part-07597
+    - vendor_tuoshu/part-07598
+    - vendor_tuoshu/part-07599
+    - vendor_tuoshu/part-07600
+    - vendor_tuoshu/part-07601
+    - vendor_tuoshu/part-07602
+    - vendor_tuoshu/part-07603
+    - vendor_tuoshu/part-07604
+    - vendor_tuoshu/part-07605
+    - vendor_tuoshu/part-07606
+    - vendor_tuoshu/part-07607
+    - vendor_tuoshu/part-07608
+    - vendor_tuoshu/part-07609
+    - vendor_tuoshu/part-07610
+    - vendor_tuoshu/part-07611
+    - vendor_tuoshu/part-07612
+    - vendor_tuoshu/part-07613
+    - vendor_tuoshu/part-07614
+    - vendor_tuoshu/part-07615
+    - vendor_tuoshu/part-07616
+    - vendor_tuoshu/part-07617
+    - vendor_tuoshu/part-07618
+    - vendor_tuoshu/part-07619
+    - vendor_tuoshu/part-07620
+    - vendor_tuoshu/part-07621
+    - vendor_tuoshu/part-07622
+    - vendor_tuoshu/part-07623
+    - vendor_tuoshu/part-07624
+    - vendor_tuoshu/part-07625
+    - vendor_tuoshu/part-07626
+    - vendor_tuoshu/part-07627
+    - vendor_tuoshu/part-07628
+    - vendor_tuoshu/part-07629
+    - vendor_tuoshu/part-07630
+    - vendor_tuoshu/part-07631
+    - vendor_tuoshu/part-07632
+    - vendor_tuoshu/part-07633
+    - vendor_tuoshu/part-07634
+    - vendor_tuoshu/part-07635
+    - vendor_tuoshu/part-07636
+    - vendor_tuoshu/part-07637
+    - vendor_tuoshu/part-07638
+    - vendor_tuoshu/part-07639
+    - vendor_tuoshu/part-07640
+    - vendor_tuoshu/part-07641
+    - vendor_tuoshu/part-07642
+    - vendor_tuoshu/part-07643
+    - vendor_tuoshu/part-07644
+    - vendor_tuoshu/part-07645
+    - vendor_tuoshu/part-07646
+    - vendor_tuoshu/part-07647
+    - vendor_tuoshu/part-07648
+    - vendor_tuoshu/part-07649
+    - vendor_tuoshu/part-07650
+    - vendor_tuoshu/part-07651
+    - vendor_tuoshu/part-07652
+    - vendor_tuoshu/part-07653
+    - vendor_tuoshu/part-07654
+    - vendor_tuoshu/part-07655
+    - bilibili_covers/part-00000
+    - bilibili_covers_watermark/part-00000
+    - movie_covers/part-00000
+    - movie_covers_watermark/part-00000
+    - 1130spider/part-00000
+    - 1130spider_watermark/part-00000
+    - 1207hands/part-00000
+    - 1207hands_watermark/part-00000
+  bos_dataset:
+    enabled: true
+    index_workers: 8
+    credentials_file: /home/jovyan/pfs/users/zhanqian.wu/.private_aihc/center_bos_public_20261201.json
+    connection:
+      endpoint: https://bj.bcebos.com
+      route: public
+      timeout: 8
+    caption_mode: long_and_short
+    sources:
+    - name: bos_20261214_production_Taisu
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_Taisu/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_20261214_production_spider
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_production_spider/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_20261214_eight_lang_v2_graded_lexicon_1040k_20261126_r1
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_eight_lang_v2_graded_lexicon_1040k_20261126_r1/all_parts.yaml
+      caption_mode: long
+    - name: bos_20261214_eight_lang_v2_graded_lexicon_10m_20261127_r1
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_eight_lang_v2_graded_lexicon_10m_20261127_r1/all_parts.yaml
+      caption_mode: long
+    - name: bos_20261214_eight_lang_v2_graded_text_cpu_20261126_r1
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_eight_lang_v2_graded_text_cpu_20261126_r1/all_parts.yaml
+      caption_mode: long
+    - name: bos_20261214_zh_solid
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261214_1927/selections/bos_20261214_zh_solid/all_parts.yaml
+      caption_mode: multilingual
+    - name: bos_1227_center_caption_v1
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_center_caption_v1/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_ima_history_01
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_ima_history_01/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_ima_history_02
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_ima_history_02/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_ima_history_03
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_ima_history_03/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_seedance_reference_images
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_seedance_reference_images/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_flickr_01
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_flickr_01/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_flickr_02
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_flickr_02/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_01
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_01/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_02
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_02/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_03
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_03/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_04
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_04/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_05
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_05/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_06
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_06/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_07
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_07/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_08
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_08/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_09
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_09/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_10
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_10/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_11
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_11/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_12
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_12/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_ins_13
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_ins_13/all_parts.yaml
+      caption_mode: long_and_short
+    - name: bos_1227_vendor_tuoshu_mixed
+      enabled: true
+      batch_selection: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bos_manifests/main_20261227_2144/selections/bos_1227_vendor_tuoshu_mixed/all_parts.yaml
+      caption_mode: long_and_short
+    block_samples: 128
+    block_bytes: 16777216
+    cache_dir: /tmp/giga-bos-mixed-cache
+    cache_bytes: 2147483648
+    concurrency_per_node: 8
+    max_attempts: 4
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 4
+    retry_budget_seconds: 40
+    sample_deadline_seconds: 60
+    async_prefetch:
+      enabled: true
+      mode: pfs_backed
+      node_shared_cache: true
+      download_concurrency_per_node: 64
+      read_range: image
+      coalesce_ranges: true
+      lookahead_batches: 128
+      ready_queue_batches: 4
+      decoded_queue_batches: 24
+      max_pfs_streak: 8
+      max_download_rounds: 3
+      retry_cooldown_seconds: 2
+      recovery_min_seconds: 30
+      recovery_max_seconds: 300
+  contract: '[B,C,T,H,W]'
+  num_frames: 1
+  preprocess_style: cover
+  resolution: 2048
+  long_edge: 2048
+  max_upscale_ratio: 1.05
+  max_retries: 16
+  refresh_index_cache: false
+  freeze_index_signature: false
+  tar_io_concurrency_per_node: 8
+  tar_locality:
+    enabled: true
+    block_samples: 128
+  index_cache_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/bf16_185_2048/dataset_index_cache
+  buckets:
+  - 2048_square
+  bucket_sampling_weights:
+    2048_square: 1.0
+  bucket_batch_sizes:
+    2048_square: 1
+validation:
+  enabled: true
+  every_n_steps: 2000
+  per_rank: true
+  use_next_batch: true
+  num_inference_steps: 20
+  seed: 42
+  guidance_scale: 3.0
+  fixed:
+    enabled: true
+    every_n_steps: 2000
+    seed: 42
+    image_size:
+    - 2048
+    - 2048
+    prompts:
+    - id: portrait-hard-01
+      category: people
+      prompt: A waist-up editorial photograph of a woman with curly brown hair wearing a red coat, facing the camera. She
+        holds a white ceramic cup in her own right hand at chest height and a closed blue notebook in her own left hand at
+        waist height. Both hands are fully visible and clearly separated. Soft window light comes from the left of the image,
+        with natural skin texture.
+    - id: portrait-hard-02
+      category: people
+      prompt: A full-body street photograph of two adults walking toward each other on a dry city sidewalk. On the left side
+        of the image, a man in a navy coat grips a closed black umbrella in his right hand. On the right side, a woman in
+        a mustard coat carries a brown paper bag in her left hand. Both faces, all four hands, and both pairs of shoes are
+        visible. Leave clear space between the two people and their props.
+    - id: text-hard-01
+      category: typography
+      prompt: A white typographic poster viewed straight on, with exactly three centered lines of text. The top line reads
+        "GIGA LAB" in large black capitals. The middle line reads "Open 09:30" in blue. The bottom line reads "ROOM B-12"
+        in red capitals. Preserve the capitalization, colon, and hyphen exactly. No other text or logos.
+    - id: text-hard-02
+      category: typography
+      prompt: 'A dark green rectangular storefront sign photographed straight on. It displays exactly two lines in crisp cream
+        lettering: "今日营业" on the top line and "OPEN 07:45" on the bottom. The four Chinese characters are large and evenly
+        spaced. Preserve the digits and colon. The sign fills the frame, with no other writing or graphics.'
+    - id: count-hard-01
+      category: counting
+      prompt: An overhead studio photograph of exactly seven apples arranged in two straight rows on a white tabletop. The
+        top row contains three apples, colored red, green, and red from left to right. The bottom row contains four apples,
+        colored green, red, green, and green from left to right. Leave visible space between every apple. All seven are fully
+        in frame, with no other fruit.
+    - id: count-hard-02
+      category: counting
+      prompt: Exactly five ducks on a calm blue pond, seen from slightly above. There is one adult white duck at the far left
+        and one adult white duck at the far right, with exactly three yellow ducklings between them. The ducklings have staggered
+        positions, and all five bodies are separate and fully visible. Show gentle ripples and no other animals.
+    - id: relation-hard-01
+      category: spatial_relations
+      prompt: A studio photograph of four geometric objects on a white table, seen from a slightly elevated front view. A
+        red cube is on the left and a blue sphere is on the right. A yellow cone stands immediately behind the red cube, so
+        the cube hides its base while the cone tip is visible above it. A silver ring lies flat in front of the blue sphere,
+        with a visible gap between the ring and the sphere.
+    - id: relation-hard-02
+      category: spatial_relations
+      prompt: A small green ceramic cup stands upright inside a large transparent glass bowl. The bowl sits in the center
+        of a flat yellow plate that is wider than the bowl. A purple spoon lies on the table to the left of the plate, and
+        two stacked white saucers sit to the right of the plate. From a slightly elevated viewpoint, the cup is clearly visible
+        through the bowl and every item is inside the image frame.
+    - id: portrait-hard-03
+      category: people
+      prompt: A realistic indoor photograph of an older violinist seated on a wooden chair, shown from head to knees. Her
+        own left hand is on the fingerboard of a single brown violin held under her chin. Her own right hand draws a single
+        bow across the strings. Both hands, the violin, and both ends of the bow are visible. Plain charcoal backdrop, soft
+        side light, natural skin texture.
+    - id: portrait-hard-04
+      category: people
+      prompt: A full-body photograph of a runner in a teal jacket tying the yellow laces of her left running shoe. Her left
+        foot is flat on the pavement and her right knee rests on the ground. Each hand holds a different end of the same yellow
+        lace. Her right shoe has black laces that are already tied. Show her face, both hands, and both shoes from a three-quarter
+        side view.
+    - id: text-hard-03
+      category: typography
+      prompt: A horizontal cream-colored ticket photographed straight on, with a thin vertical line dividing the upper half
+        into two columns. The upper left reads "ROW 07" and the upper right reads "SEAT 12". Center "GATE C" below both columns.
+        Use large, clean black lettering. Keep the leading zero in 07 and include no other words, numbers, or barcodes.
+    - id: text-hard-04
+      category: typography
+      prompt: A white poster with exactly two vertical columns of large black printed Chinese characters, four characters
+        per column. The right column reads "书山有路" from top to bottom. The left column reads "学海无涯" from top to bottom. Each
+        character occupies its own line. Align the tops of the columns and leave a generous gap between them. No other writing.
+    - id: count-hard-03
+      category: counting
+      prompt: A studio photograph of exactly nine solid geometric pieces on a three-tier display. Arrange exactly three yellow
+        cones on the upper tier, four blue cylinders on the middle tier, and two red cubes on the lower tier. Every piece
+        rests on its own tier and is fully visible. The tiers are deep enough to separate the rows, with no extra objects.
+    - id: count-hard-04
+      category: counting
+      prompt: A directly overhead view of exactly eight marbles divided between two identical shallow white bowls. The bowl
+        on the left contains three red marbles and one blue marble. The bowl on the right contains one red marble and three
+        blue marbles. All eight marbles are separate and visible, and the tabletop outside the bowls is empty.
+    - id: relation-hard-03
+      category: spatial_relations
+      prompt: A directly overhead studio photograph of a white sheet bearing two separate black square outlines, side by side.
+        A purple key lies entirely inside the left square. A brass key crosses the top edge of the right square, with its
+        round head inside the square and its teeth outside above the edge. A black coin sits in the gap between the two squares,
+        outside both outlines.
+    - id: relation-hard-04
+      category: spatial_relations
+      prompt: A tabletop photograph with two ceramic mugs, viewed from slightly above. The red mug is in the front left and
+        the green mug is farther back on the right. A loose blue ribbon passes through the hole in the red mug handle, with
+        its two ends visible on either side of the handle. The green mug sits on a folded white cloth, while the red mug rests
+        directly on the table. Both mug handles are visible.
+training:
+  manual_gc_interval: 0
+  bos_resume_policy: step
+  enabled: true
+  t2v_only: true
+  cfg_dropout: 0.1
+  batch_size_per_device: 1
+  cpu_cfg_dropout: true
+  sort_microbatches_by_cost: true
+  prefetch_sorted_first: true
+  qwen_launch_thread: true
+  prefetch_text_encoding: true
+  num_workers: 2
+  ready_data_pipeline: true
+  dataloader_prefetch_factor: 4
+  ready_min_batches: 2
+  ready_warmup_timeout_seconds: 180
+  max_epochs: 2
+  mixed_precision: bf16
+  optimizer: adamw
+  torch_compile: false
+  regional_compile: false
+  muon:
+    enabled: false
+    momentum: 0.95
+    learning_rate: 3x
+    adjust_lr_fn: match_rms_adamw
+    weight_decay: 0.0
+  adam:
+    enabled: true
+    fused: true
+    foreach: false
+    betas:
+    - 0.9
+    - 0.95
+    epsilon: 1.0e-08
+    weight_decay: 0.005
+  learning_rate: 7.0e-05
+  min_learning_rate: 2.0e-05
+  weight_decay: 0.005
+  lr_scheduler: cosine
+  lr_follow_data_cursor: true
+  lr_warmup_steps: 1
+  gradient_accumulation_steps: 4
+  checkpointing_steps: 2000
+  state_checkpoints_keep: 1
+  checkpoint_fallback_root: /mnt/nfs/users/zhanqian.wu/exp/giga_exp_image
+  checkpoint_min_free_gib: 160
+  data_cursor_start: auto
+  init_from: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/stage_1_5b_qwen35_9b_tar_packed_init162k_20261215/checkpoints/ema/step-00182000.safetensors
+  init_from_strict: true
+  resume_mode: auto
+  resume_optimizer: false
+  resume_lr_scheduler: false
+logging:
+  report_to:
+  - console
+  log_every_n_steps: 5
+  save_samples: true
+  swanlab:
+    new_run_on_restart: false
+    enabled: false
+    project: giga-exp-image
+    name: bf16_185_2048
+  wandb:
+    enabled: false
+    project: giga-exp-image
+    name: bf16_185_2048
