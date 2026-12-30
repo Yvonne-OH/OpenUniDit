@@ -130,6 +130,50 @@ class IndependentQuotaSampler:
         self.tar_locality_order=self.pfs.tar_locality_order
 
 
+def approximate_mixed_state(sampler, saved, microbatches, signature):
+    """Preserve the configured step budget, estimating each lane independently.
+
+    A prefix of the serialized plan is not a prefix of chronological delivery.
+    Use the old fleet's aggregate consumption mix when the plan is resized.
+    No request identities or per-rank usage references survive a resize.
+    """
+    pfs, bos = len(sampler.pfs), len(sampler.bos)
+    length = pfs + bos
+    epoch, used = divmod(microbatches, length)
+    # Same split as next_batch's target when no compatible accounting exists.
+    local = used - used * bos // length
+    basis = 'planned_mix'
+    ranks = (saved or {}).get('rank_cursors', [])
+    if ranks and len(ranks) == saved.get('world_size') and epoch == 0:
+        local_seen = total_seen = 0
+        for rank in ranks:
+            policy = rank.get('optional_bos', {}).get('policy', {})
+            if (policy.get('mode') != 'pfs_backed' or rank.get('epoch') != 0
+                    or rank.get('future_epochs')):
+                break
+            old_pfs, old_bos = policy['pfs_batches'], policy['bos_batches']
+            if old_pfs + old_bos != rank['epoch_length']:
+                raise ValueError('Inconsistent optional BOS quota metadata')
+            c = ConsumptionCursor(0, rank['epoch_length'], rank['batch_offset'],
+                                  rank.get('consumed_ranges', []))
+            for start, end in [(0, c.frontier), *c.ranges]:
+                total_seen += end - start
+                local_seen += max(0, min(end, old_pfs) - start)
+        else:
+            if total_seen:
+                local = (used * local_seen + total_seen // 2) // total_seen
+                basis = 'saved_rank_mix'
+    local = max(used - bos, min(local, used, pfs))
+    remote = used - local
+    # Contiguous ranges must be folded into the frontier.
+    frontier = used if local == pfs else local
+    ranges = [[pfs, pfs + remote]] if remote and local < pfs else []
+    state = ConsumptionCursor(epoch, length, frontier, ranges).state_dict()
+    state.update(version=2, stream_kind='ready_first', epoch_length=length,
+                 sampler_signature=signature, future_epochs=[])
+    return state, local, remote, basis
+
+
 def _lane_state(state,offset,length,epochs,signature):
     """Project the combined request ledger onto a lane; no prefetched work counts."""
     if not length:return None,0
@@ -339,9 +383,17 @@ class OptionalBosStream(ReadyDataStream):
         return self._consume(batch)
 
     def wait_ready(self,min_batches,timeout_seconds):
-        # Startup never waits for BOS, even if every endpoint is blackholed.
+        # Keep PFS-backed startup nonblocking. A BOS-only resume has no
+        # fallback: wait for one decoded batch without advancing the cursor.
         if self._pfs_stream is None:
-            return {'ready':True,'ready_batches':0,'target_batches':0,'bos_waited':False}
+            if not self._bos_remaining:
+                return {'ready':True,'ready_batches':0,'target_batches':0,'bos_waited':False}
+            if self._bos_pending is None:
+                try:
+                    self._bos_pending = self._bos_queue.get(timeout=max(0., timeout_seconds))
+                except queue.Empty:
+                    return {'ready':False,'ready_batches':0,'target_batches':1,'bos_waited':True}
+            return {'ready':True,'ready_batches':1,'target_batches':1,'bos_waited':True}
         return dict(self._pfs_stream.wait_ready(min_batches,timeout_seconds),bos_waited=False)
 
     def state_dict(self,pending_batch=False,unconsumed_batches=()):

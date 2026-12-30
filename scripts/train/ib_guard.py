@@ -397,7 +397,8 @@ def guarded(args, out, root=SYS, launch=LAUNCH):
                     env=dict(os.environ, RANK=str(logical), NODE_RANK=str(logical),
                              WORLD_SIZE=str(len(c["active"])), NNODES=str(len(c["active"])),
                              NPROC_PER_NODE="8", MASTER_ADDR=c["addr"], GIGA_RUN_ID=c["log"],
-                             IB_GUARD_CHILD=marker)
+                             IB_GUARD_CHILD=marker, IB_GUARD_PHYSICAL_RANK=str(rank),
+                             IB_GUARD_STATIC="1" if len(c["active"]) < total else "0")
                     offset=0
                     last_launch=attempt
                     logfile=out/"logs"/c["log"]/f"console.node-{logical}.log"

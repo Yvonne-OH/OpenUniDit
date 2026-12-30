@@ -673,6 +673,15 @@ def restore_data_cursor(engine, sampler, step, grad_accum, logger, bos_resume_po
         epoch, offset = divmod(step * grad_accum, len(sampler))
         engine.giga_data_cursor = None
         engine.giga_ready_resume_state = None
+        if getattr(sampler, "optional_bos_policy", None) is not None:
+            from optimizations.opportunistic_bos import approximate_mixed_state
+            state, pfs, bos, basis = approximate_mixed_state(
+                sampler, cursor, step * grad_accum, sampler_signature(sampler))
+            engine.giga_ready_resume_state = state
+            logger.warning("BOS_CURSOR_APPROXIMATE data_step=%d epoch=%d microbatches=%d "
+                           "pfs_used=%d bos_used=%d basis=%s; omissions/repeats possible",
+                           step, epoch, offset, pfs, bos, basis)
+            return epoch, state["batch_offset"]
         logger.warning("BOS_CURSOR_APPROXIMATE data_step=%d grad_accum=%d epoch=%d batch=%d: current PFS+BOS plan prefix treated as consumed; old out-of-order state discarded; omissions/repeats possible", step, grad_accum, epoch, offset)
         return epoch, offset
     cursor = getattr(engine, "giga_data_cursor", None)
@@ -2137,6 +2146,7 @@ def main(cleanup):
     throughput_window = collections.deque()  # (时刻, 累计样本), 60s 滑动窗口算 samples/s
     lookahead = None  # (requests in arrival order, encoded text, optional sorted CPU plan)
     gc_policy.start(step, rank, logger, device)
+    entry_step = step
     while step < max_steps and not getattr(data_stream, "quota_exhausted", False):
         next_step = step + 1
         data_step_info.begin()
@@ -2546,7 +2556,13 @@ def main(cleanup):
             dist.barrier()
 
     gc_policy.close()
-    if getattr(data_stream, "optional_bos", False):
+    no_updates = getattr(data_stream, "optional_bos", False) and step == entry_step
+    if no_updates:
+        logger.warning("No completed update at step=%d; leaving checkpoint and TAR usage unchanged", step)
+        if step < max_steps:
+            data_stream.close()
+            raise RuntimeError("No complete training window after resume; check PFS/BOS readiness and quotas")
+    if getattr(data_stream, "optional_bos", False) and not no_updates:
         # Save the real completed update and exact remaining quotas. Early end
         # never pretends that unavailable BOS was trained or increments step.
         from optimizations.ready_data_stream import gather_data_state
@@ -2572,7 +2588,7 @@ def main(cleanup):
         dist.barrier()
 
     training_profiler.close()
-    if tar_usage is not None and getattr(engine, "_last_checkpoint_step", None) != step:
+    if not no_updates and tar_usage is not None and getattr(engine, "_last_checkpoint_step", None) != step:
         tar_usage.save(output_dir / "tar_usage", step, rank)
     data_stream.close()
     if progress is not None:

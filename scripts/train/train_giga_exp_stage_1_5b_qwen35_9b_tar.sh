@@ -114,9 +114,15 @@ fi
 
 export GIGA_NODE_RANK="$rank"
 export GIGA_RUN_LOG_DIR="$output/logs/${GIGA_RUN_ID:-multi_${MASTER_ADDR}_${port}}"
-cmd=("$PYTHON_EXEC" -m torch.distributed.run --nnodes "$nodes" --nproc_per_node "$gpus" --node_rank "$rank"
-     --master_addr "$MASTER_ADDR" --master_port "$port"
-     scripts/train/train_giga_exp.py --config "$config")
+# A running pre-upgrade guard reopens this script on every recovery attempt.
+# It has no static flag, so its retries use the ordered ib_members.json too.
+if [[ -n "${IB_GUARD_CHILD:-}" && "${IB_GUARD_STATIC:-1}" == 1 ]]; then
+  cmd=("$PYTHON_EXEC" scripts/train/ib_static.py)
+else
+  cmd=("$PYTHON_EXEC" -m torch.distributed.run --nnodes "$nodes" --nproc_per_node "$gpus" --node_rank "$rank"
+       --master_addr "$MASTER_ADDR" --master_port "$port")
+fi
+cmd+=(scripts/train/train_giga_exp.py --config "$config")
 if [[ "${GIGA_DRY_RUN:-0}" == 1 ]]; then
   printf '%q ' "${cmd[@]}"
   printf '\n'

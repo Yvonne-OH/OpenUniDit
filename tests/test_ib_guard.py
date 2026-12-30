@@ -76,6 +76,7 @@ class Guard(unittest.TestCase):
     def run3(self,allow=True,fail=False,retries=2,minimum=None,total=3):
         (self.out/"train.sh").write_text('''set -eu
 mkdir -p "$TEST_DIR/logs/$GIGA_RUN_ID"
+echo "$IB_GUARD_STATIC $IB_GUARD_PHYSICAL_RANK $NODE_RANK $NNODES" > "$TEST_DIR/$GIGA_RUN_ID.$OLD.route"
 echo "$WORLD_SIZE $RANK $MASTER_ADDR" > "$TEST_DIR/$GIGA_RUN_ID.$OLD.start"
 if [[ "$FAIL_SIM" == yes ]]; then exit 42; fi
 trap 'exit 143' TERM
@@ -117,13 +118,33 @@ sys.exit(g.guarded(args,out,out/os.environ['OLD'],out/'train.sh'))"""%(minimum,a
         self.assertFalse((self.out/(c['log']+'.1.start')).exists())
         self.assertTrue((self.out/(c['log']+'.2.start')).read_text().startswith("2 1 "))
         self.finish()
+    def test_sparse_layout(self):
+        import ib_static
+        members = [i for i in range(32) if i not in (10, 21)]
+        g.write(self.out/'ib_members.json', members)
+        for logical, physical in enumerate(members):
+            env = dict(GIGA_RUN_LOG_DIR=str(self.out), GIGA_RUN_ID=self.out.name,
+                       IB_GUARD_PHYSICAL_RANK=str(physical), GIGA_NODE_RANK=str(logical),
+                       NODE_RANK=str(logical), NNODES="30")
+            env["IB_GUARD_STATIC"] = "1"
+            self.assertEqual(ib_static.layout(env), (physical, logical, 30))
+            legacy = {k: v for k, v in env.items() if not k.startswith("IB_GUARD_")}
+            self.assertEqual(ib_static.layout(legacy), (physical, logical, 30))
+            with self.assertRaises(ValueError):
+                ib_static.layout(dict(env, IB_GUARD_PHYSICAL_RANK="10"))
+            if physical != logical:
+                with self.assertRaises(ValueError):
+                    ib_static.layout(dict(env, GIGA_NODE_RANK=str(physical), NODE_RANK=str(physical)))
+
     def test_fail_live(self):
         self.run3()
-        self.until('running')
+        first=self.until('running')
+        self.assertEqual((self.out/(first["log"]+".2.route")).read_text().strip(), "0 2 2 3")
         (self.p/"state").write_text("1: DOWN")
         self.until('drain')
         c=self.until('running',2)
         self.assertEqual(c["active"],[0,2])
+        self.assertEqual((self.out/(c["log"]+".2.route")).read_text().strip(), "1 2 1 2")
         self.finish()
     def test_recovered(self):
         self.run3()
