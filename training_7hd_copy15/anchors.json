@@ -1,0 +1,50 @@
+{
+  "0": [
+    2,
+    6,
+    1,
+    "remat",
+    6,
+    0,
+    false,
+    false,
+    "overlap",
+    false
+  ],
+  "1": [
+    2,
+    8,
+    2,
+    "tail",
+    8,
+    0,
+    false,
+    false,
+    "overlap",
+    true
+  ],
+  "2": [
+    1,
+    7,
+    2,
+    "remat",
+    7,
+    0,
+    false,
+    false,
+    "overlap",
+    true
+  ],
+  "3": [
+    1,
+    24,
+    2,
+    "tail",
+    24,
+    3,
+    true,
+    false,
+    "overlap",
+    false
+  ]
+}
