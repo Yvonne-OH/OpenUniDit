@@ -1,0 +1,100 @@
+{
+  "world_size": 256,
+  "request_per_rank": 4,
+  "total_updates": 191566,
+  "total_records": 196163584,
+  "plan_id": "d147b054602e52542d8595a902d33afa7219186ef6180018b8e511a25a11f83a",
+  "inventory": [
+    {
+      "bucket": "1024_square",
+      "available": 137873206,
+      "steps": 57470,
+      "images": 58849280,
+      "percent": 30.000104
+    },
+    {
+      "bucket": "896x1120",
+      "available": 170700022,
+      "steps": 38313,
+      "images": 39232512,
+      "percent": 19.999896
+    },
+    {
+      "bucket": "864x1152",
+      "available": 93602633,
+      "steps": 22988,
+      "images": 23539712,
+      "percent": 12.000042
+    },
+    {
+      "bucket": "1152x864",
+      "available": 57793193,
+      "steps": 19157,
+      "images": 19616768,
+      "percent": 10.000209
+    },
+    {
+      "bucket": "1216x832",
+      "available": 57306702,
+      "steps": 15325,
+      "images": 15692800,
+      "percent": 7.999854
+    },
+    {
+      "bucket": "1280x720",
+      "available": 22695459,
+      "steps": 13410,
+      "images": 13731840,
+      "percent": 7.000198
+    },
+    {
+      "bucket": "720x1280",
+      "available": 5885622,
+      "steps": 5747,
+      "images": 5884928,
+      "percent": 3.00001
+    },
+    {
+      "bucket": "256_square",
+      "available": 3003366,
+      "steps": 287,
+      "images": 293888,
+      "percent": 0.149818
+    },
+    {
+      "bucket": "256x192",
+      "available": 4617613,
+      "steps": 383,
+      "images": 392192,
+      "percent": 0.199931
+    },
+    {
+      "bucket": "192x256",
+      "available": 1576255,
+      "steps": 287,
+      "images": 293888,
+      "percent": 0.149818
+    },
+    {
+      "bucket": "512_square",
+      "available": 56558734,
+      "steps": 7663,
+      "images": 7846912,
+      "percent": 4.000188
+    },
+    {
+      "bucket": "512x384",
+      "available": 54808366,
+      "steps": 5747,
+      "images": 5884928,
+      "percent": 3.00001
+    },
+    {
+      "bucket": "384x512",
+      "available": 41168308,
+      "steps": 4789,
+      "images": 4903936,
+      "percent": 2.499922
+    }
+  ]
+}
