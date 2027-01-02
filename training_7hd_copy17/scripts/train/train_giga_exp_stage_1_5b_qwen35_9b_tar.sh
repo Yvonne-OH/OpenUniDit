@@ -95,14 +95,14 @@ assert opts['pfs_start8']['size']==2000 and training['ready_min_batches']==2
 assert 'communication' not in fast and 'comm_base_only' not in fast
 assert opts['ready_tag_span']==256 and opts['ready_switch'] and not opts['pfs_backfill']
 assert training['checkpointing_steps']==2000
-assert opts['lookahead_batches']==256 and opts['bos_io_window']==64 and opts['split_ready_batches']==dict(bos=24,pfs=24) and opts['transient_cooldown_cycles']==1 and opts['download_concurrency_per_node']==64
+assert opts['lookahead_batches']==256 and opts['bos_io_window']==64 and opts['split_ready_batches']==dict(bos=24,pfs=24) and opts['transient_cooldown_cycles']==1 and opts['download_concurrency_per_node']==48
 from data.datasets.large185 import LargeImages
 large=LargeImages(ds['bos_dataset']['large_images_185'])
 assert len(large.rows)==597
 assert opts['rescue_after_ms']==30000
 from data.datasets.reserve185 import Reserve
 assert Reserve(ds['bos_dataset']['reserve185'],0).capacity >= 128
-assert opts['download_concurrency_per_node']==64 and training['ready_min_batches']<=4
+assert opts['download_concurrency_per_node']==48 and training['ready_min_batches']<=4
 for k,v in fast['profiles'].items():
     assert tuple(parse_bucket(k))==(v['width'],v['height']) and v['micro_batch']*v['gradient_accumulation']==4
 root=order.parent

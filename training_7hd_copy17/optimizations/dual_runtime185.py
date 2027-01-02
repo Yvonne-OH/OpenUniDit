@@ -1,6 +1,9 @@
 """Runtime adapter for frozen copy18. No credentials in the manifests or logs."""
 from pathlib import Path
-from contextlib import nullcontext
+from contextlib import nullcontext,contextmanager
+import fcntl
+
+class _YieldReplay(Exception):pass
 from data.datasets.video_decode import StandbyChannel
 from copy import copy
 import collections,hashlib,io,json,os,queue,tempfile,time,threading
@@ -40,6 +43,9 @@ def inventory(root,pins,plan_id,index,base):
 class Loader:
     supports_prefix=True
     def __init__(self,stream):
+        from optimizations.pfs_reader185 import Reader
+        self.pfs=Reader()
+        self.local=threading.local()
         self.stream=stream
         self.channel=StandbyChannel()
         self.bos_lock=threading.Lock()
@@ -48,30 +54,90 @@ class Loader:
         self.admission.mkdir(mode=0o700,exist_ok=True)
         st=self.admission.lstat()
         if self.admission.is_symlink() or st.st_uid!=os.getuid() or st.st_mode&0o077:raise ValueError('private admission')
-    def fetch(self,worker,spec,end):
-        # The regular SDK worker deadline begins at submit(). Bring up the
-        # interpreter first, then wait for a node permit outside that deadline.
-        if worker.process is None:
-            with _lease(self.admission,'boot',2,end):
-                if self.stop.is_set():raise Unavailable()
-                worker._spawn()
-                deadline=min(end,time.monotonic()+18.)
-                while not worker.results.ready:
-                    if worker.process.poll() is not None:raise Unavailable('worker_exit')
-                    if self.stop.is_set() or time.monotonic()>=deadline:raise Unavailable('boot_timeout')
-                    try:worker.results.get_nowait()
-                    except queue.Empty:self.stop.wait(.025)
-                    else:raise ValueError('unexpected pre-submit response')
-        with _lease(self.admission,'download',2,end):
-            if self.stop.is_set() or time.monotonic()>=end:raise TimeoutError
-            try:self._fetch_admitted(worker,spec,end)
+    @contextmanager
+    def replay_scope(self,rank,cancelled=lambda:False):
+        # One mandatory executor per rank. Kernel drops intent on exit.
+        fd=os.open(self.admission/f'replay-{rank%8}.lock',
+                   os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+        try:
+            until=time.monotonic()+1.
+            while True:
+                try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                except BlockingIOError:
+                    if time.monotonic()>=until or self.stop.wait(.005):raise Unavailable()
+            self.local.cancelled=cancelled
+            self.local.replay=True
+            self.local.queue=self.local.boot=self.local.net=0.
+            try:yield
+            finally:self.local.replay=False
+        finally:
+            os.close(fd)
+            try:
+                self.stream.logger.info('DUAL185 replay_time rank=%d queue_ms=%d boot_ms=%d net_ms=%d',
+                    rank,self.local.queue*1000,self.local.boot*1000,self.local.net*1000)
+            except Exception:pass
+
+    def _yield_check_cancel(self):
+        if getattr(self.local,'replay',False) and self.local.cancelled():raise TimeoutError
+
+    def _yield_check(self):
+        if getattr(self.local,'replay',False):
+            if self.local.cancelled():raise TimeoutError
+            return
+        # Concurrent probes share read locks. Never hold one during I/O.
+        for i in range(8):
+            try:fd=os.open(self.admission/f'replay-{i}.lock',os.O_RDONLY|os.O_NOFOLLOW)
+            except FileNotFoundError:continue
+            try:
+                try:fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                except BlockingIOError:raise _YieldReplay from None
+            finally:os.close(fd)
+
+    @contextmanager
+    def _permit(self,worker,name,end):
+        self._yield_check()
+        start=time.monotonic()
+        with _lease(self.admission,name,2,end):
+            admitted=time.monotonic()
+            try:
+                self._yield_check()
+                if self.stop.is_set() or admitted>=end:raise TimeoutError
+                yield
             except Exception:
                 worker.close()
                 raise
+            finally:
+                if getattr(self.local,'replay',False):
+                    self.local.queue+=admitted-start
+                    if name=='boot':self.local.boot+=time.monotonic()-admitted
+                    else:self.local.net+=time.monotonic()-admitted
+
+    def fetch(self,worker,spec,end):
+        while not self.stop.is_set() and time.monotonic()<end:
+            try:
+                if worker.process is None:
+                    with self._permit(worker,'boot',end):
+                        worker._spawn()
+                        deadline=min(end,time.monotonic()+18.)
+                        while not worker.results.ready:
+                            self._yield_check()
+                            if worker.process.poll() is not None:raise Unavailable('worker_exit')
+                            if self.stop.is_set() or time.monotonic()>=deadline:raise Unavailable('boot_timeout')
+                            try:worker.results.get_nowait()
+                            except queue.Empty:self.stop.wait(.025)
+                            else:raise ValueError('unexpected pre-submit response')
+                with self._permit(worker,'download',end):
+                    self._fetch_admitted(worker,spec,end)
+                return
+            except _YieldReplay:
+                worker.close()
+                self.stop.wait(.10)
+        raise TimeoutError
 
     def _fetch_admitted(self,worker,spec,end):
         worker.submit(spec)
         while not self.stop.is_set() and time.monotonic()<end:
+            self._yield_check()
             try:ok,code,status=worker.poll()
             except queue.Empty:
                 self.stop.wait(.025);continue
@@ -86,7 +152,20 @@ class Loader:
                 raise ValueError('BOS configuration')
             raise Unavailable('BOS worker unavailable')
         raise TimeoutError
+    def read_pfs(self,key,ids,legacy):
+        d=self.stream.data
+        ids=list(map(int,ids))
+        if len(set(ids))!=4 or any(i<0 or i in d.large_images.rows for i in ids):raise ValueError('PFS selection')
+        runtime=Path(d.records._kept_rows.filename).parent
+        if Path(d.records._row_bucket.filename).parent!=runtime:raise ValueError('PFS index')
+        req=dict(ids=ids,key=key,bucket_id=list(d.records._buckets).index(key),
+                 runtime=str(runtime),style='native185' if legacy else d.preprocess_style)
+        items=self.pfs.run(req)
+        if items is None:raise Unavailable()
+        return self.stream._collate.collate_fn(items)
+
     def close_channel(self):
+        self.pfs.close()
         self.channel.close()
 
     def __call__(self,source,k,ids,end,*,prefix=None):
@@ -112,6 +191,7 @@ class Loader:
                     d.bos_config=dict(cfg,cache_only=True)
                 for idx in map(int,ids[len(items):]):
                     if self.stop.is_set() or time.monotonic()>=end:raise TimeoutError
+                    if worker:self._yield_check_cancel()
                     rec=d.records[idx]
                     if (idx in d.large_images.rows or rec.get('is_edit') or rec['bucket']!=k or
                         not rec['image_path'].startswith('bostar://' if worker else 'tar://')):
@@ -130,6 +210,7 @@ class Loader:
                                         len(items),attempt,type(exc).__name__,
                                         int(getattr(getattr(worker,'results',None),'ready',False)))
                                 if attempt or self.stop.is_set() or time.monotonic()>=end:raise
+                                self._yield_check_cancel()
                                 worker.close()
                                 self.stop.wait(.3)
                     if not lock.acquire(timeout=max(0.,end-time.monotonic())):

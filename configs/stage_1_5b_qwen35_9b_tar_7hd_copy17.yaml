@@ -599,7 +599,7 @@ dataset:
       segment_gap_kib: 256
       ordered_lookahead: false
       node_shared_cache: true
-      download_concurrency_per_node: 64
+      download_concurrency_per_node: 48
       read_range: image
       coalesce_ranges: true
       lookahead_batches: 256
@@ -744,7 +744,7 @@ training:
   batch_size_per_device: 1
   cpu_cfg_dropout: true
   sort_microbatches_by_cost: true
-  overlap_second_micro_cpu_plan: true
+  overlap_second_micro_cpu_plan: false
   prefetch_sorted_first: true
   qwen_launch_thread: true
   prefetch_text_encoding: true

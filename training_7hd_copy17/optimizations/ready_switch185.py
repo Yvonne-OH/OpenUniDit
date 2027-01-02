@@ -122,7 +122,8 @@ class ReadySwitch:
             local=[-2 if i>=end or i not in self.items else (-1 if self.items[i][2] else 1)
                    for i in range(first,first+self.width)]
             status,low,neg,*states=self._vote([
-                int(self.error is None and time.monotonic()<until),first,-first]+local)
+                (1+int(stalled is not None and time.monotonic()-stalled>=.25)
+                 if self.error is None and time.monotonic()<until else 0),first,-first]+local)
             if not status or low!=-neg:
                 raise RuntimeError('global ready vote failed, timed out or cursor diverged') from self.error
             states=states[:end-first]
@@ -133,12 +134,27 @@ class ReadySwitch:
                 if states[0]==-2 and not self.common_ready:
                     now=time.monotonic()
                     if stalled is None:stalled=now
-                    if now-stalled>=.25 and dispatcher.blocked_frontier is None:
+                    # MIN=2 proves all ranks exceeded grace, in this same
+                    # vote with zero common payloads. No extra collective.
+                    if status==2 and dispatcher.blocked_frontier is None:
                         dispatcher.blocked_frontier=(c.epoch,first)
                         if not self.rank:
-                            stream.logger.info('READY185 no_common frontier=%d grace_ms=%d',first,int((now-stalled)*1000))
+                            stream.logger.info('READY185 no_common frontier=%d grace_ms=%d fast32=1',first,int((now-stalled)*1000))
                 else:
                     dispatcher.blocked_frontier=None
+            # Spend already decoded same-bucket work before waiting on a failed head.
+            # Bound bypass by original offsets; never cross the checkpoint fence.
+            if states[0]==-1:
+                intact=next((first+t for t,x in enumerate(states[:9]) if x==1 and
+                    order[first+t]==order[first] and f'{c.epoch}-{first+t}' not in self.dual.latest),None)
+                if intact is None and self.common_ready:
+                    # Never spend standby while a primary can be consumed.
+                    # Respect the existing tag window, checkpoint and ledger.
+                    intact=next((first+t for t,x in enumerate(states) if x==1 and
+                        f'{c.epoch}-{first+t}' not in self.dual.latest),None)
+                if intact is not None:
+                    self.dual.observe(first)
+                    return self._take(intact)
             self.dual.observe(first,force=states[0]==-1)
             if states[0]==-1:
                 tag=(c.epoch,first)

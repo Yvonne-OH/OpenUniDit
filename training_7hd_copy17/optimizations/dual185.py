@@ -47,6 +47,7 @@ class Dual:
         self.groups=tuple(groups)
         self.bos_total=sum(s=='bos' for s,k in self.groups)
         self.rows=rows
+        self.discarded=set()
         self.used=set()
         self.log={}
         if base.capacity!=925 or len(manifest_id)!=64:raise ValueError('wrong base')
@@ -60,6 +61,26 @@ class Dual:
                 raise ValueError('ledger identity')
             self.used.add(i)
             self.log[path.stem]=v
+        self.latest={}
+        for name,v in self.log.items():
+            epoch,pos,num=name.split('-')
+            if any(not a.isdecimal() or str(int(a))!=a for a in (epoch,pos,num)):
+                raise ValueError('invalid ledger tag')
+            head=epoch+'-'+pos
+            attempt=int(num)
+            old=self.log.get(head+'-'+str(attempt-1))
+            if attempt and (not old or old['original']!=v['original']):
+                raise ValueError('missing ledger predecessor')
+            if 'replaces_bos' in v:
+                if (not old or self.source(old['group'])!='bos' or self.source(v['group'])!='pfs'
+                    or old['group']!=v['replaces_bos'] or old['actual']!=v['actual']):
+                    raise ValueError('invalid BOS handoff')
+            elif 'skips_group' in v:
+                if (not old or old['group']!=v['skips_group'] or old['actual']!=v['actual']
+                    or self.source(v['group'])=='legacy'):
+                    raise ValueError('invalid standby handoff')
+            elif attempt>1:raise ValueError('unlinked replacement')
+            self.latest[head]=max(attempt,self.latest.get(head,-1))
         # Four resident slots, but at most one speculative loader per rank.
         # Never lower the priority of the caller or the mandatory replay pool.
         self.pool=ThreadPoolExecutor(1,thread_name_prefix='standby-local',
@@ -92,15 +113,36 @@ class Dual:
             if pair==(s,k) and i not in self.used and i not in self.retired),-1)
 
     def _read(self,i,prefix=None):
-        # Only speculative work may use the longer window. Ledger replay and
-        # synchronous fallback retain the old 30 s budget.
-        budget=90 if self.source(i)=='bos' and i not in self.used else 30
+        # Shared node admission + boot + downloads. PFS retains 30 s.
+        budget=(60 if i in self.used else 90) if self.source(i)=='bos' else 30
         b=self.loader(self.source(i),self.key(i),self.rows[i-925,self.rank],time.monotonic()+budget,
                       **({} if prefix is None else dict(prefix=prefix)))
         n,c,t,h,w=b['pixel_values'].shape
         if (n,c,t)!=(4,3,1) or self.key(i)!=(f'{w}_square' if w==h else f'{w}x{h}'):
             raise ValueError('standby shape')
         return b
+
+    def _replay(self,i):
+        scope=getattr(self.loader,'replay_scope',None)
+        if scope is None:return self._replay_bound(i)
+        with scope(self.rank,lambda:i in self.discarded):
+            return self._replay_bound(i)
+
+    def _replay_bound(self,i):
+        # One Future per committed ID. Retain only verified items for the
+        # same immutable rank slice, including across an admission timeout.
+        prefix=[] if getattr(self.loader,'supports_prefix',False) else None
+        try:
+            for attempt in range(2):
+                if self.stop.is_set() or i in self.discarded:raise Unavailable()
+                try:return self._read(i,prefix)
+                except self.transient as exc:
+                    if self.logger is not None:
+                        self.logger.warning('DUAL185 replay_error rank=%d group=%d attempt=%d completed=%d kind=%s',
+                            self.rank,i,attempt,len(prefix or ()),type(exc).__name__)
+                    if attempt:raise
+        finally:
+            if prefix is not None:prefix.clear()
 
     def _preheat(self,i):
         # Retry in the same Future, on the lagging rank only. A peer which
@@ -145,7 +187,7 @@ class Dual:
             self.pending.pop(victim).cancel()
         if len(self.pending)<4 and (replay is not None or self.cooldown.get(k,0)<=self.frontier):
             pool=self.priority if replay is not None else self.pool
-            self.pending[i]=pool.submit(self._read if replay is not None else self._preheat,i)
+            self.pending[i]=pool.submit(self._replay if replay is not None else self._preheat,i)
 
     def _probe(self,i):
         f=self.pending.get(i)
@@ -163,10 +205,45 @@ class Dual:
                 json.dump(record,out,sort_keys=True)
                 out.flush();os.fsync(out.fileno())
             os.link(tmp,self.ledger/(name+'.json'))
+            fd=os.open(self.ledger,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
         finally:os.unlink(tmp)
 
+    def _advance(self,tag,k,attempt,i):
+        # A fresh, already complete same-shape BOS group wins before disk.
+        key=self.key(i)
+        hot=self.next_id('bos',key)
+        state,lo,neg=self.vote([self._probe(hot),hot,-hot])
+        if lo!=-neg or state==-2:raise RuntimeError('standby divergence or configuration')
+        g=hot if state==1 else self.next_id('pfs',key)
+        if self.vote([g,-g,i,-i])!=[g,-g,i,-i]:
+            raise RuntimeError('standby successor divergence')
+        if g<0:
+            if self.logger and not self.rank:
+                self.logger.error('DUAL185 exhausted tag=%s bucket=%s attempts=%d',tag,key,attempt+1)
+            raise RuntimeError('no unused same-bucket standby')
+        head=f'{tag[0]}-{tag[1]}'
+        name=f'{head}-{attempt+1}'
+        rec=dict(group=g,original=k,actual=key,manifest=self.manifest_id)
+        rec['replaces_bos' if self.source(i)=='bos' and self.source(g)=='pfs' else 'skips_group']=i
+        ok=1
+        if self.rank==0:
+            try:self._commit(name,rec)
+            except Exception:ok=0
+        if self.vote([ok])[0]!=1:raise RuntimeError('standby publish failed')
+        self.used.add(g);self.log[name]=rec;self.latest[head]=attempt+1
+        if self.source(i)=='bos':
+            self.discarded.add(i)
+            task=self.pending.pop(i,None)
+            if task is not None:task.cancel()
+        if self.logger and not self.rank:
+            self.logger.warning('DUAL185 skip tag=%s prior=%d next=%d attempt=%d source=%s',
+                tag,i,g,attempt+1,self.source(g))
+        return g
+
     def choose(self,tag,k,attempt=0):
-        if attempt not in (0,1) or len(tag)!=2 or any(type(v)!=int or v<0 for v in tag):
+        if attempt<0 or len(tag)!=2 or any(type(v)!=int or v<0 for v in tag):
             raise ValueError('tag')
         name=f'{tag[0]}-{tag[1]}-{attempt}'
         saved=self.log.get(name)
@@ -174,22 +251,17 @@ class Dual:
             i=saved['group']
             if saved['original']!=k:raise ValueError('replay bucket')
             if self.source(i)=='bos':
-                # Already committed: never substitute a new ID. Only this
-                # exceptional recovery path may wait for prior work.
-                if i not in self.pending and len(self.pending)>=4:
-                    self.pending.pop(next(reversed(self.pending))).cancel()
-                for cycle in range(2):
-                    self.warm(self.key(i),i)
-                    try:self.pending[i].result(timeout=32)
+                self.warm(self.key(i),i)
+                f=self.pending.get(i)
+                if f:
+                    try:f.result(timeout=.25)
                     except Exception:pass
-                    state=self.vote([self._probe(i)])[0]
-                    if state==1:break
-                    if state==-2 or cycle:raise RuntimeError('mandatory BOS replay failed')
-                    task=self.pending[i]
-                    if task.done() and self._probe(i)==-1:self.pending.pop(i)
-                if self.logger is not None and not self.rank:
-                    self.logger.info('DUAL185 replay group=%d cycle=%d',i,cycle)
+                state=self.vote([self._probe(i)])[0]
+                if state==-2:raise RuntimeError('mandatory replay configuration')
+                if state!=1:return self._advance(tag,k,attempt,i)
+                if self.logger and not self.rank:self.logger.info('DUAL185 replay group=%d',i)
             return i
+        if attempt:raise RuntimeError('missing replacement')
         ordered=[k]+[a for a in self.keys if a!=k]
         candidates=[self.next_id('bos',a) for a in ordered]
         states=[self._probe(g) for g in candidates]
@@ -222,7 +294,7 @@ class Dual:
             try:self._commit(name,rec)
             except Exception:ok=0
         if self.vote([ok,i,-i])!=[1,i,-i]:raise RuntimeError('ledger publish failed')
-        self.used.add(i);self.log[name]=rec
+        self.used.add(i);self.log[name]=rec;self.latest[name.rsplit('-',1)[0]]=0
         return i
 
     def replace(self,tag,k,stream=None):
@@ -230,26 +302,37 @@ class Dual:
         # agree on the original tag and bucket before touching the ledger.
         sig=int(digest([tag,k])[:7],16)
         if self.vote([sig,-sig])!=[sig,-sig]:raise RuntimeError('dual request divergence')
-        replay_retry=f'{tag[0]}-{tag[1]}-1' in self.log
-        for attempt in ((1,) if replay_retry else (0,1)):
-            i=self.choose(tag,k,attempt)
+        head=f'{tag[0]}-{tag[1]}'
+        i=self.choose(tag,k,self.latest.get(head,0))
+        while True:
             state=1
+            batch=None
             try:
                 source=self.source(i)
-                if source=='legacy':
+                if source=='bos':batch=self.pending.pop(i).result(timeout=0)
+                elif hasattr(self.loader,'read_pfs'):
+                    if source=='legacy':
+                        key,row=self.base.groups[i]
+                        ids=self.base.pools[key][row,self.rank]
+                    else:ids=self.rows[i-925,self.rank]
+                    batch=self.loader.read_pfs(self.key(i),ids,source=='legacy')
+                    n,c,t,h,w=batch['pixel_values'].shape
+                    if (n,c,t)!=(4,3,1) or self.key(i)!=(f'{w}_square' if w==h else f'{w}x{h}'):
+                        raise ValueError('standby shape')
+                elif source=='legacy':
                     with DECODE_LOCK:batch=self.base.load(stream,i)
-                elif source=='bos':batch=self.pending.pop(i).result(timeout=0)
                 else:batch=self._read(i)
             except self.transient:state=-1
             except Exception:state=-2
             status=self.vote([state])[0]
-            if status==-2:raise RuntimeError('fatal reserve configuration')
+            if status==-2:raise RuntimeError('fatal reserve configuration or resource')
             if status==1:
                 if self.logger is not None and not self.rank:
                     self.logger.info('DUAL185 hit=%s group=%d tag=%s remaining_bos=%d remaining_pfs=%d',
                         self.source(i),i,tag,*self.remaining())
                 return i,batch
-        raise RuntimeError('two complete attempts failed')
+            batch=None
+            i=self._advance(tag,k,self.latest[head],i)
 
     def remaining(self):
         unavailable=self.used | self.retired
@@ -258,14 +341,18 @@ class Dual:
 
     def fill(self):
         # Pre-stage mandatory replay groups before admitting new candidates.
-        # replace() replays only attempt 1 if the first attempt failed.
+        # Only the last durable attempt can run again.
         # Don't download/decode a superseded attempt or evict useful work for it.
         replay=sorted((int(n.split('-')[1]),v['group']) for n,v in self.log.items()
                       if v['group']>=925 and self.source(v['group'])=='bos'
-                      and (not n.endswith('-0') or n[:-1]+'1' not in self.log)
+                      and int(n.rsplit('-',1)[1])==self.latest[n.rsplit('-',1)[0]]
                       and int(n.split('-')[1])>=self.frontier)
         for pos,g in replay:
             if pos-self.frontier<=256:self.warm(self.key(g),g)
+        # All ranks use the same ledger/frontier. Give imminent replay
+        # exclusive new admission before speculative work can take either
+        # per-node permit. Keep existing warm groups and the four-slot cap.
+        if replay and replay[0][0]-self.frontier<=8:return
         for k in self.keys:
             if len(self.pending)>=4:break
             self.warm(k)

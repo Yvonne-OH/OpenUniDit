@@ -1708,6 +1708,12 @@ def main(cleanup):
     device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", 0)))
     output_dir = Path(cfg["output_dir"])
     logger = setup_logging(output_dir, rank)
+    try:
+        import slow16
+        slow16.start_health(cleanup, os.environ["GIGA_RUN_LOG_DIR"], rank,
+                            lambda: step, lambda: data_stream, lambda: fast.diag)
+    except Exception:
+        pass
     from optimizations.data_step_info import (
         DataStepInfo, data_console_color, data_supply_metrics, format_data_panel, log_training_step,
     )

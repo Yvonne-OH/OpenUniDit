@@ -481,9 +481,12 @@ class ReadyDispatcher:
             self.since=now
         failed=pre.failure(tag)
         if not failed:
-            if now-self.since < self.rescue_seconds:
-                return None
-            if self.dual and self.blocked_frontier != tag:
+            # FAST32: the split selector has already waited for a global
+            # no-common vote and the grace interval. Keep other modes unchanged.
+            if self.dual:
+                if self.blocked_frontier != tag:
+                    return None
+            elif now-self.since < self.rescue_seconds:
                 return None
         output=[]
         for epoch,offset,idx in request:

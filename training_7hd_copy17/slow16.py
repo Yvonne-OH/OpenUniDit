@@ -78,6 +78,230 @@ class Trigger:
             self.last.update({key:s for key in reasons})
             return reasons
 
+# THREAD25: observe existing progress markers only. Never call CUDA or distributed APIs.
+import sys as _sys25
+
+_FILES25 = frozenset(('train_giga_exp.py slow16.py async_cache.py async_download_worker.py '
+    'runtime185.py dual_runtime185.py dual185.py split_ready14.py ready_switch185.py '
+    'data_step_info.py video_decode.py cpu_plan16.py threading.py queue.py thread.py '
+    '_base.py distributed_c10d.py serialization.py engine.py module.py functional.py '
+    'autograd.py optimizer.py socket.py selectors.py subprocess.py connection.py '
+    'queues.py dataloader.py contextlib.py checkpoint.py').split())
+_FUN25 = frozenset(('main train next_training_batch fetch_microbatch prepare_microbatch '
+    'encode_pixels encode_captions forward backward step _run run worker _worker '
+    '_call_impl __call__ wait result get put join acquire release poll _poll read '
+    'write recv send select _wait _feed _drain_releases process begin end mark '
+    'all_reduce synchronize _bootstrap_inner finish submit load decode _load '
+    'issue fill _dispatch _loop _worker_loop _next_data _fetch_mark').split())
+_PHASE25 = frozenset(('begin read tensor reduce item before_fw before_bw fw_start fw_end '
+    'bw_start bw_end sync_start sync_end optimizer_start optimizer_end ar_start ar_end').split())
+
+def _task25(tid):
+    base='/proc/self/task/%d/' % tid
+    def read(key):
+        with open(base+key,'rb') as f:return f.read(8192)
+    s=read('stat').rsplit(b') ',1)[1].split()
+    st=read('status').splitlines()
+    sw=[int(x.split()[-1]) for x in st if x.startswith((b'voluntary_ctxt_switches:',b'nonvoluntary_ctxt_switches:'))]
+    cpu,runq=map(int,read('schedstat').split()[:2])
+    w=read('wchan').strip()
+    chan=next((k for k in ('futex','io_schedule','folio_wait','filemap','poll','epoll','pipe','nanosleep','nvidia','wait_on_page','rpc_wait','sock','schedule_timeout') if k.encode() in w),'other')
+    return dict(state=s[0].decode() if s[0] in b'RSDTIZ' else '?',wait=chan,
+                counters=[cpu,runq,int(s[7]),int(s[9])]+sw)
+
+def _frames25(main):
+    # CPython: copy the registry without taking threading's global lock.
+    active=threading._active.copy()
+    frames=_sys25._current_frames()
+    try:
+        result=[]
+        for ident in sorted(frames,key=lambda i:i!=main):
+            if ident==threading.get_ident():continue
+            t=active.get(ident)
+            if t is None or not t.native_id:continue
+            role='main' if ident==main else 'python'
+            if ident!=main:
+                for name in ('bos-ready-dispatch','slow16','standby-local','standby-replay','QueueFeederThread'):
+                    if t.name==name or t.name.startswith(name+'_'):role=name;break
+            stack=[]
+            f=frames[ident]
+            for _ in range(14):
+                if f is None:break
+                code=f.f_code
+                file=code.co_filename.rsplit('/',1)[-1]
+                func=code.co_name
+                stack.append([file if file in _FILES25 else '?',func if func in _FUN25 else '?',f.f_lineno])
+                f=f.f_back
+            result.append(dict(tid=t.native_id,role=role,stack=stack))
+            if len(result)>=32:break
+        return result
+    finally:
+        frames.clear()
+
+def _sample25(main,prev):
+    rows=_frames25(main)
+    current={}
+    for row in rows:
+        tid=row['tid']
+        try:
+            detail=_task25(tid)
+            row.update(detail)
+            v=current[tid]=detail['counters']
+            if tid in prev:row['delta']=[a-b for a,b in zip(v,prev[tid])]
+        except Exception:pass
+    cg={}
+    try:
+        with open('/sys/fs/cgroup/cpu.stat','rb') as f:
+            for line in f.read(1024).splitlines():
+                k,v=line.split()
+                if k in (b'nr_throttled',b'throttled_usec',b'nr_periods'):cg[k.decode()]=int(v)
+    except Exception:pass
+    return dict(at_ns=time.time_ns(),threads=rows,cpu_stat=cg),current
+
+def _write25(root,rank,obj):
+    raw=(json.dumps(obj,separators=(',',':'))+'\n').encode()
+    if len(raw)>196608:return
+    path=root/('threads25-%03d.jsonl'%rank)
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        if os.fstat(fd).st_size+len(raw)<=4194304:os.write(fd,raw)
+    finally:os.close(fd)
+
+def _marker25(rec):
+    r=rec.row
+    if r is None:return None
+    tr=r.get('fetch_trace') or ()
+    ev=rec.events
+    return (int(r['step']),len(ev),ev[-1][0] if ev and ev[-1][0] in _PHASE25 else '-',
+            len(tr),tr[-1][0] if tr and tr[-1][0] in _PHASE25 else '-')
+
+"""Per-training-process health, metadata only. No device or distributed calls."""
+import json
+import os
+from pathlib import Path
+import threading
+import time
+
+_LIMIT = 2 * 1024 * 1024
+
+def _status():
+    result = {'threads': None, 'rss_mib': None}
+    try:
+        with open('/proc/self/status', 'rb') as f:
+            for line in f:
+                if line.startswith(b'Threads:'):
+                    result['threads'] = int(line.split()[1])
+                elif line.startswith(b'VmRSS:') and line.split()[-1] == b'kB':
+                    result['rss_mib'] = int(line.split()[1]) / 1024
+    except Exception:
+        pass
+    return result
+
+def _counts(get_stream):
+    # Match async_cache.poll. One count per admitted unique block key, never per ref.
+    missing = dict(queued=None, inflight=None, retry_wait=None, pending=None)
+    try:
+        stream = get_stream()
+        if getattr(stream, 'optional_bos', False):
+            stream = stream._bos_stream
+        pre = stream._dispatcher.prefetcher
+        if pre.closed or not pre.node_download:
+            return missing
+        now = time.monotonic()
+        busy = set(pre.inflight.copy().values())
+        blocks = pre.blocks.copy()
+        if not busy.issubset(blocks):
+            return missing
+        queued = delayed = 0
+        for key, row in blocks.items():
+            if key in busy or row['ready'] or 'failure' in row:
+                continue
+            if row['not_before'] <= now:
+                queued += 1
+            else:
+                delayed += 1
+        if (pre.closed or pre is not stream._dispatcher.prefetcher or
+                set(pre.inflight.copy().values()) != busy or len(blocks) != len(pre.blocks)):
+            return missing
+        return dict(queued=queued, inflight=len(busy), retry_wait=delayed,
+                    pending=queued + delayed + len(busy))
+    except Exception:
+        return missing
+
+def _append(path, row):
+    raw = (json.dumps(row, separators=(',', ':'), allow_nan=False) + '\n').encode()
+    if path.exists() and path.stat().st_size + len(raw) > _LIMIT:
+        os.replace(path, path.with_suffix('.jsonl.1'))
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+
+def _loop(stop, root, rank, get_step, get_stream, get_diag, main):
+    pid = os.getpid()
+    run = '%d-%d' % (time.time_ns(), pid)
+    path = root / 'health28' / ('rank-%03d-%s.jsonl' % (rank, run))
+    due = time.monotonic()
+    last = previous = None
+    next_capture = count = 0
+    while not stop.is_set() and pid == os.getpid():
+        try:
+            now = time.monotonic()
+            try:
+                step = int(get_step())
+            except Exception:
+                step = None
+            rec = mark = stamp = None
+            try:
+                rec = get_diag()
+                mark = _marker25(rec)
+                stamp = getattr(rec, 'start', None)
+            except Exception:
+                pass
+            held = mark is not None and last == mark and previous == step
+            advanced = None if previous is None or step is None else step > previous
+            last, previous = mark, step
+            row = dict(rank=rank, pid=pid, start_id=run, time_ns=time.time_ns(),
+                       mono_ns=time.monotonic_ns(), step=step, advanced=advanced,
+                       step_start_ns=stamp, same_marker=held, lag_ms=int(max(0,now-due)*1000),
+                       **_status(), **_counts(get_stream))
+            if held and now >= next_capture and count < 96 and not rec.stop:
+                next_capture = now + 60
+                count += 1
+                try:
+                    samples = []
+                    prev = {}
+                    for i in range(3):
+                        if i and stop.wait(.25):return
+                        if rec.stop or _marker25(rec) != mark:break
+                        sample, prev = _sample25(main, prev)
+                        samples.append(sample)
+                    if samples:
+                        _write25(rec.root,rank,dict(rank=rank,pid=pid,marker=mark,
+                            observed_unchanged=True,wake_lag_ms=row['lag_ms'],samples=samples))
+                except Exception:
+                    pass
+            if stop.wait((rank % 32) * .009):return
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            _append(path, row)
+        except Exception:
+            pass
+        now = time.monotonic()
+        due += 10 * max(1, int((now - due) // 10) + 1)
+        stop.wait(max(0., due - now))
+
+_health_thread = None
+def start_health(cleanup, root, rank, get_step, get_stream, get_diag):
+    global _health_thread
+    stop = threading.Event()
+    cleanup.callback(stop.set)
+    th = threading.Thread(target=_loop, args=(stop, Path(root), int(rank), get_step, get_stream,
+                          get_diag, threading.get_ident()), name='rank-health28', daemon=True)
+    th.start()
+    _health_thread = th
+    return th
+
 class Recorder:
     def __init__(self,c,rank,initial,cuda,root):
         self.c,self.rank,self.initial,self.cuda,self.root=c,rank,initial,cuda,Path(root)
@@ -96,6 +320,7 @@ class Recorder:
         self.stop=False
         threading.Thread(target=self.worker,daemon=True,name='slow16').start()
         gc.callbacks.append(self.callback)
+        self.thread25=_health_thread
     def callback(self,phase,info):
         try:
             if self.row is None:return
@@ -184,7 +409,7 @@ class Recorder:
         if s==self.initial+2 or s%64==self.rank%64:
             live=self.root/'live'
             live.mkdir(mode=0o700,exist_ok=True,parents=True)
-            atomic(live/('%03d.json'%self.rank),dict(rank=self.rank,node=self.host,step=s,at=time.time(),ar=len(r['ar']),ib=sum(x!=None for x in r.get('ib',{}).values()),gpu=r.get('ar_stream_ms')!=None,clock=r['clock_error_ms'],dropped=self.dropped,auto_gc=r['auto_gc']))
+            atomic(live/('%03d.json'%self.rank),dict(thread25=self.thread25 is not None and self.thread25.native_id is not None,rank=self.rank,node=self.host,step=s,at=time.time(),ar=len(r['ar']),ib=sum(x!=None for x in r.get('ib',{}).values()),gpu=r.get('ar_stream_ms')!=None,clock=r['clock_error_ms'],dropped=self.dropped,auto_gc=r['auto_gc']))
         flag=self.root/'trigger.json'
         if self.rank==0:
             why=self.det.update(s,r['ms'],r['skip'])
