@@ -1,0 +1,44 @@
+ac_ratio: 0.75
+base: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/base.yaml
+weights: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/upgrade185_7hd_20261231/checkpoints/ema/step-00048000.safetensors
+prompts_root: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/ropsd_open3_v1/pickapic
+dev_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/ropsd_open3_v1/dev
+cfg: 3.0
+shift: 3.0
+size: 1024
+steps: 28
+collect_batch: 4
+s_min: 0.15
+s_max: 0.88
+stratified_timesteps: 8
+prompts_per_round: 16
+k_per_prompt: 8
+windows: 2
+end_updates: 120
+eval_every: 10
+auto_stop_sigma_drop: 0.25
+lora:
+  alpha: 32.0
+  rank: 32
+  targets:
+  - qkv
+  - out
+  - ff0
+  - ff2
+lr: 2.0e-4
+clip: 1.0
+gain: 1.0
+kl: 2.0e-4
+reference_noise: 0.8
+w_v3: 0.5
+w_open3: 0.5
+seed: 861223
+v3:
+  code_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd6k_pe_aRkdgXv6/reward/visual_preference
+  assets: /home/jovyan/pfs/users/zhanqian.wu/ckpt/image_reward
+  checkpoint: /home/jovyan/pfs/users/zhanqian.wu/ckpt/image_reward/human_preference_1209/single_v3/single_v3.pt
+swanlab:
+  config_source: /home/jovyan/pfs/users/zhanqian.wu/code/model_exp/configs/stage_1_5b_qwen35_9b_tar_7hd_copy11.yaml
+  enabled: true
+  project: giga-exp-image
+  experiment_name: EMA48000-ARTv3-V3Open3-K8-lr20-kl2e4
