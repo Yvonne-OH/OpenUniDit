@@ -91,11 +91,12 @@ class Dual:
         return next((i for i,pair in enumerate(self.groups,925)
             if pair==(s,k) and i not in self.used and i not in self.retired),-1)
 
-    def _read(self,i):
+    def _read(self,i,prefix=None):
         # Only speculative work may use the longer window. Ledger replay and
         # synchronous fallback retain the old 30 s budget.
         budget=90 if self.source(i)=='bos' and i not in self.used else 30
-        b=self.loader(self.source(i),self.key(i),self.rows[i-925,self.rank],time.monotonic()+budget)
+        b=self.loader(self.source(i),self.key(i),self.rows[i-925,self.rank],time.monotonic()+budget,
+                      **({} if prefix is None else dict(prefix=prefix)))
         n,c,t,h,w=b['pixel_values'].shape
         if (n,c,t)!=(4,3,1) or self.key(i)!=(f'{w}_square' if w==h else f'{w}x{h}'):
             raise ValueError('standby shape')
@@ -107,10 +108,20 @@ class Dual:
         # Spread the eight local ranks across a short interval without
         # consuming the transfer budget or delaying mandatory replay.
         if self.stop.wait((self.rank%8)*.35):raise Unavailable()
+        # One future owns one immutable group and rank. Reuse only fully
+        # decoded items in this invocation, never across a replay or new ID.
+        prefix=[] if getattr(self.loader,'supports_prefix',False) else None
+        try:
+            return self._retry_group(i,prefix)
+        finally:
+            # Do not pin decoded arrays in a failed Future's traceback.
+            if prefix is not None:prefix.clear()
+
+    def _retry_group(self,i,prefix):
         for attempt in range(3):
             if self.stop.wait(((self.rank*17+i*7)%31)*.025+attempt*.35):
                 raise Unavailable()
-            try:return self._read(i)
+            try:return self._read(i,prefix)
             except Exception as exc:
                 fatal=isinstance(exc,(ValueError,TypeError,KeyError,IndexError,AssertionError,
                                        PermissionError,ImportError,AttributeError))
@@ -291,3 +302,4 @@ class Dual:
         self.priority.shutdown(wait=True,cancel_futures=True)
         self.pool.shutdown(wait=True,cancel_futures=True)
         self.pending.clear()
+        if hasattr(self.loader,'close_channel'):self.loader.close_channel()

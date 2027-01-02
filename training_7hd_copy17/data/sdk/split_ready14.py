@@ -19,8 +19,11 @@ class Credits:
         self.lock=Lock()
         self.planned={}
         self.issued={}
+        self._empty=None
+        self._revision=0
 
     def plan(self,tag,request,data):
+        self._empty=None
         def path(idx):
             i=idx[0] if isinstance(idx,tuple) else idx
             return data.records[int(i)]['image_path']
@@ -28,39 +31,54 @@ class Credits:
 
     def choose(self,pending,ready,end,recovery):
         with self.lock:
+            revision=self._revision
+            if self._empty==(revision,end):
+                return None
             b,p=self.capacity
             for x,y in self.issued.values():
                 b-=x
                 p-=y
         # Always reserve for older requests even while their download stalls.
         # A full BOS lane must still permit a pure PFS request and vice versa.
+        # Pending mutates only via plan/issue on the dispatcher thread.
+        # A changed ready bit or a rescue can never bypass source credits.
+        # Do not cache a miss if even one admissible tag might become ready.
+        any_fit=False
         for index,(tag,_,specs) in enumerate(pending):
             if tag[1]>=end:break
             x,y=self.planned[tag]
             fits=x<=b and y<=p
             b=max(0,b-x)
             p=max(0,p-y)
+            any_fit |= fits
             if fits and (not specs or (index==0 and recovery is not None) or ready(tag)):
                 return index
             if b==p==0:break
+        if not any_fit:
+            self._empty=(revision,end)
         return None
 
     def issue(self,tag):
         with self.lock:
             if tag in self.issued:raise ValueError('duplicate tag')
             self.issued[tag]=self.planned[tag]
+            self._revision+=1
             if any(sum(v[i] for v in self.issued.values())>n for i,n in enumerate(self.capacity)):
                 raise ValueError('decode budget exceeded')
 
     def cancel(self,tag):
-        with self.lock:del self.issued[tag]
+        with self.lock:
+            del self.issued[tag]
+            self._revision+=1
 
     def check(self,tag,cost):
         with self.lock:
             if self.issued[tag]!=cost:raise ValueError('source mismatch after decode')
 
     def consumed(self,tag):
-        with self.lock:del self.issued[tag]
+        with self.lock:
+            del self.issued[tag]
+            self._revision+=1
 
 class Decoded:
     """Each lane owns only its samples. Mixed batches share one payload without copying."""

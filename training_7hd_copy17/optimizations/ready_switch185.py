@@ -29,6 +29,10 @@ class ReadySwitch:
         self.native=None
         self.pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix='native-pfs') if stream.options.get('warm_native') else None
         self.common_ready=0
+        self.partner=None
+        self.arrived={}
+        self.serial=0
+        self.saved_votes=self.reversed_pairs=self.bos_first=0
         self.decoded_cap=stream.options['decode_window']
         if stream.options.get('split_ready_batches'):
             if self.pool is None:raise ValueError('split queues require async native standby')
@@ -63,10 +67,32 @@ class ReadySwitch:
         dist.all_reduce(v,op=dist.ReduceOp.MIN)
         return v.tolist()
 
+    def _take(self,i,pair=None):
+        self.arrived.pop(i,None)
+        tag,batch,error=self.items.pop(i)
+        if pair is not None:
+            batch['__pair185__']=pair
+        return tag,batch,error
+
     def select(self):
         stream=self.stream
         c=stream.cursor
         order=stream.sampler.order
+        if self.partner is not None:
+            # Both payloads passed the same MIN. The normal outer status
+            # MAX still runs on every delivery, including local exceptions.
+            stream._check_dispatcher()
+            if self.error is not None:raise RuntimeError('paired receiver failed') from self.error
+            base,i=self.partner
+            if not c.contains(2*base+1-i) or c.contains(i):
+                raise RuntimeError('paired cursor mismatch')
+            self.partner=None
+            self.saved_votes+=1
+            if self.saved_votes==1 or self.saved_votes%32==0:
+                stream.logger.info('PAIR185 rank=%d saved=%d reversed=%d bos_first=%d base=%d',
+                    self.rank,self.saved_votes,self.reversed_pairs,self.bos_first,base,
+                    extra={'file_only':True})
+            return self._take(i,(base,1))
         first=c.frontier
         end=min(first+self.width,c.length,(first//self.period+1)*self.period)
         until=time.monotonic()+self.limit
@@ -88,6 +114,8 @@ class ReadySwitch:
                     elif err['category']!='quarantine':raise ValueError('unhandled decode failure')
                     else:stream.logger.warning('READY185 quarantine rank=%d tag=%s cause=%s',self.rank,tag,err['message'])
                     self.items[i]=(tuple(tag),batch,err)
+                    self.arrived[i]=self.serial
+                    self.serial+=1
             except Exception as exc:self.error=exc
             # Fixed length, even when a rank has bad state. MIN makes missing
             # dominate bad until every peer has released its decode pins.
@@ -117,11 +145,27 @@ class ReadySwitch:
                 group,batch=self.dual.replace(tag,order[first],stream)
                 self.dual.frontier=first+1
                 self.dual.fill()
-                self.items.pop(first)
+                self._take(first)
                 return tag,batch,None
             picked=choose(order,first,states)
             if picked is not None:
                 if picked!=first and not self.rank:
                     stream.logger.info('READY185 switch frontier=%d requested=%s tag=%d actual=%s',first,order[first],picked,order[picked])
-                return self.items.pop(picked)
+                # Only adjacent globally decoded successes in this checkpoint
+                # interval. Never pair an outstanding ledger replacement.
+                if (picked+1<end and states[picked+1-first]==1 and
+                    order[picked]==order[picked+1] and
+                    all(f'{c.epoch}-{i}-{a}' not in self.dual.log
+                        for i in (picked,picked+1) for a in (0,1))):
+                    # Prefer already decoded BOS, use native PFS to fill, then earlier local arrival.
+                    def priority(j):
+                        paths=self.items[j][1].get('image_paths',())
+                        return -sum(x.startswith('bostar://') for x in paths),self.arrived[j]
+                    left,right=priority(picked),priority(picked+1)
+                    i=picked+int(right<left)
+                    self.bos_first+=int(left[0]!=right[0])
+                    self.reversed_pairs+=int(i!=picked)
+                    self.partner=(picked,2*picked+1-i)
+                    return self._take(i,(picked,0))
+                return self._take(picked)
             time.sleep(.015)

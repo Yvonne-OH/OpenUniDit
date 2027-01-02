@@ -543,18 +543,24 @@ class ReadyDispatcher:
                 pending = self._defer_failed(pending)
             if self.backfill and pending and pending[0][2] and not self.prefetcher.ready(pending[0][0]):
                 self.backfill.try_swap(self, pending)
-            pfs = next((i for i,(_,_,specs) in enumerate(pending) if not specs),None)
-            bos = next((i for i,(tag,_,specs) in enumerate(pending) if specs and self.prefetcher.ready(tag)),None)
-            # Still prefetch future BOS images, but hand requests to decoders in plan order.
-            chosen = 0 if pfs == 0 or bos == 0 else None
-            recovery=self._rescue(pending) if chosen is None else None
-            if recovery is not None:chosen=0
-            if chosen is None and self.options.get('ready_switch'):
-                # Dispatch the original request with its own tag. Never retag a row.
-                chosen=min((i for i in (pfs,bos) if i is not None),default=None)
             if self.dual:
+                # Split credits own candidate selection. Only the head can
+                # trigger recovery. No need to scan both lanes twice.
+                recovery=None
+                if pending and pending[0][2] and not self.prefetcher.ready(pending[0][0]):
+                    recovery=self._rescue(pending)
                 chosen=self.dual.choose(pending,self.prefetcher.ready,self.decode_end,recovery)
                 if chosen!=0:recovery=None
+            else:
+                pfs = next((i for i,(_,_,specs) in enumerate(pending) if not specs),None)
+                bos = next((i for i,(tag,_,specs) in enumerate(pending) if specs and self.prefetcher.ready(tag)),None)
+                # Still prefetch future BOS images, but hand requests to decoders in plan order.
+                chosen = 0 if pfs == 0 or bos == 0 else None
+                recovery=self._rescue(pending) if chosen is None else None
+                if recovery is not None:chosen=0
+                if chosen is None and self.options.get('ready_switch'):
+                    # Dispatch the original request with its own tag. Never retag a row.
+                    chosen=min((i for i in (pfs,bos) if i is not None),default=None)
             if chosen is not None:
                 tag,request,specs = pending[chosen]
                 if recovery is not None:request=recovery

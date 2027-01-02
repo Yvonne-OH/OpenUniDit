@@ -369,6 +369,8 @@ class DataStepInfo:
                       gpu_ms={k: round(v, 2) for k, v in gpu_ms.items()}, gpu_events_pending=pending,
                       micro_shapes=self._micro_shapes, bos_samples=result['bos_samples'],
                       pfs_samples=result['pfs_samples'], bos_plan_state=result['bos_plan_state'])
+        if getattr(self, 'fetch_trace', None):
+            values['fetch_trace'] = self.fetch_trace
         self.logger.info('SLOW_STEP step=%d rank=%d %s', step, self.rank, json.dumps(values, sort_keys=True),
                          extra={'file_only': True})
 

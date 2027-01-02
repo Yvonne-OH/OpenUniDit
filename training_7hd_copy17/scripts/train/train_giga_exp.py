@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import resource
 import collections
 import datetime
 import hashlib
@@ -166,13 +167,26 @@ class TrainingDataStream:
         self.logger.warning("DataLoader workers rebuilt at epoch=%d batch=%d", self.epoch, self.batch_offset)
 
 
-def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=None, allow_empty=False):
+def _fetch_mark(trace, label):
+    # Linux thread counters only. No device queries or new log events.
+    if trace is None:
+        return
+    try:
+        r = resource.getrusage(resource.RUSAGE_THREAD)
+        trace.append((label, time.perf_counter_ns(), time.thread_time_ns(),
+                      r.ru_nvcsw, r.ru_nivcsw, r.ru_minflt, r.ru_majflt, r.ru_inblock))
+    except Exception:
+        pass
+
+
+def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=None, allow_empty=False, fetch_trace=None):
     """Synchronize failures before rebuilding workers or starting any backward."""
     batch, error, status = None, None, 0
     exhausted = False
     optional = getattr(stream, "optional_bos", False)
     if optional and pending_batch is not None and pending_batch.get('_optional_bos_padding'):
         pending_batch = None
+    _fetch_mark(fetch_trace, "begin")
     read_started = time.perf_counter()
     try:
         batch = pending_batch if pending_batch is not None else stream.next_batch()
@@ -190,9 +204,13 @@ def next_training_batch(stream, device, logger, step, micro_idx, pending_batch=N
             logger.warning("step=%d micro=%s batch read failed (status=%d): %s", step, micro_idx, status, exc)
     finally:
         stream.last_fetch_seconds = (time.perf_counter() - read_started) if pending_batch is None else 0.0
+    _fetch_mark(fetch_trace, "read")
     flag = torch.tensor([status, int(not exhausted)] if optional else [status], device=device)
+    _fetch_mark(fetch_trace, "tensor")
     dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+    _fetch_mark(fetch_trace, "reduce")
     status = int(flag[0].item())
+    _fetch_mark(fetch_trace, "item")
     if status == 3:
         raise RuntimeError("A rank encountered a fatal DataLoader error") from error
     if optional and status == 0 and exhausted:
@@ -2151,7 +2169,7 @@ def main(cleanup):
     def fetch_microbatch(index, pending=None):
         started = time.perf_counter()
         batch = next_training_batch(data_stream, device, logger, next_step, index, pending,
-                                    allow_empty=0 < index < grad_accum)
+                                    allow_empty=0 < index < grad_accum, fetch_trace=fetch_trace)
         cursor = (data_stream.epoch, data_stream.batch_offset)
         wall = time.perf_counter() - started
         read = data_stream.last_fetch_seconds
@@ -2213,6 +2231,10 @@ def main(cleanup):
         next_step = step + 1
         fast.diag.begin(next_step)
         data_step_info.begin()
+        fetch_trace = [] if data_step_info.enabled else None
+        data_step_info.fetch_trace = fetch_trace
+        if fetch_trace is not None and getattr(fast.diag, "row", None) is not None:
+            fast.diag.row["fetch_trace"] = fetch_trace
         if "training_profiler" in locals():
             training_profiler.begin_update(next_step)
         monitoring_step = monitor.begin_update(next_step)
@@ -2372,6 +2394,7 @@ def main(cleanup):
                                 fetch_microbatch, tokenize_captions, order_microbatches)
                 if planning or next_input is not None:
                     text_stream.wait_stream(torch.cuda.current_stream(device))
+            _fetch_mark(fetch_trace, "before_fw")
             fast.diag.mark("fw_start")
             with monitor.phase("dit_forward"), data_step_info.phase("dit_forward"):
                 pred = engine(xt.to(dtype), sigma * 1000, text, mask, **ref_args)
@@ -2408,6 +2431,7 @@ def main(cleanup):
             if planning and cpu_plan.stats is not None:
                 cpu_plan.stats.update(qwen_dispatch_ms=(time.perf_counter()-dispatch_start)*1000,
                                       qwen_thread=text_future is not None)
+            _fetch_mark(fetch_trace, "before_bw")
             fast.diag.mark("bw_start")
             with monitor.phase("backward"), data_step_info.phase("backward"):
                 engine.backward(loss)

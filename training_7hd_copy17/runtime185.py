@@ -10,6 +10,17 @@ EXTRA_HD = ('896x1120','864x1152','1152x864','1216x832')
 KEYS = ('1280x720', '1024_square', '1920x1088', '2048_square')
 
 
+def _delivery_signature(batch,cursor):
+    # Only consensus uses the slot. CFG and the checkpoint cursor retain
+    # the actual tag. Negative codes cannot collide with a normal delivery.
+    pair=batch.get('__pair185__')
+    if pair is None:return cursor
+    base,slot=pair
+    if batch.get('__ready_request__')!=(cursor[0],cursor[1]-1) or cursor[1]-1 not in (base,base+1) or slot not in (0,1) or base<0:
+        return cursor[0],0
+    return cursor[0],-(2*base+slot+1)
+
+
 def subset(batch, start, size):
     if len(batch['captions']) != 4 or len(batch['pixel_values']) != 4 or 'references' in batch:
         raise ValueError('expected four T2I samples')
@@ -222,8 +233,8 @@ class Policy:
             parts=[(x.batch,x.cursor) for x in sorted(staged,key=lambda x:x.source_index)]
         self.name=name
         key=self.policy['buckets'].index(name)
-        signature=torch.tensor([step,*raw[1],key,len(parts)],device=self.dev,dtype=torch.long)
-        if not torch.all(gather(signature)==signature):
+        signature=torch.tensor([step,*_delivery_signature(*raw),key,len(parts)],device=self.dev,dtype=torch.long)
+        if not torch.all(gather(signature)==signature) or _delivery_signature(*raw)[1]==0:
             raise RuntimeError('ranks disagree on step, data cursor or bucket')
         e=self.e
         z=clean(e)

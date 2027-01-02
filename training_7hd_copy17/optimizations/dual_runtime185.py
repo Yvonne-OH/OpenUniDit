@@ -1,5 +1,7 @@
 """Runtime adapter for frozen copy18. No credentials in the manifests or logs."""
 from pathlib import Path
+from contextlib import nullcontext
+from data.datasets.video_decode import StandbyChannel
 from copy import copy
 import collections,hashlib,io,json,os,queue,tempfile,time,threading
 import numpy as np
@@ -36,8 +38,11 @@ def inventory(root,pins,plan_id,index,base):
     return groups,rows
 
 class Loader:
+    supports_prefix=True
     def __init__(self,stream):
         self.stream=stream
+        self.channel=StandbyChannel()
+        self.bos_lock=threading.Lock()
         self.stop=threading.Event()
         self.admission=Path('/tmp')/('giga-dual185-'+str(os.getuid()))
         self.admission.mkdir(mode=0o700,exist_ok=True)
@@ -81,16 +86,22 @@ class Loader:
                 raise ValueError('BOS configuration')
             raise Unavailable('BOS worker unavailable')
         raise TimeoutError
-    def __call__(self,source,k,ids,end):
+    def close_channel(self):
+        self.channel.close()
+
+    def __call__(self,source,k,ids,end,*,prefix=None):
         d=copy(self.stream.data)
         # Separate lazy partition handles for concurrent readers.
         d.records=copy(d.records)
         if hasattr(d.records,'_store'):
             d.records._store=copy(d.records._store)
             d.records._store._opened=collections.OrderedDict()
-        items=[]
+        items=[] if prefix is None else prefix
+        if prefix is not None and source!='bos':raise ValueError('BOS prefix only')
+        if len(items)>=4:items.clear()
         worker=DownloadProcess() if source=='bos' else None
-        with tempfile.TemporaryDirectory(dir=self.admission) as tmp:
+        lock=self.bos_lock if worker else DECODE_LOCK
+        with (tempfile.TemporaryDirectory(dir=self.admission) if worker else nullcontext()) as tmp:
             try:
                 if worker:
                     cfg={a:b for a,b in self.stream._original_runtime.items()
@@ -99,7 +110,7 @@ class Loader:
                          concurrency_per_node=2,cache_bytes=64*2**20,sample_deadline_seconds=10,
                          retry_budget_seconds=8,max_attempts=2,async_prefetch=dict(enabled=True,read_range='image'))
                     d.bos_config=dict(cfg,cache_only=True)
-                for idx in map(int,ids):
+                for idx in map(int,ids[len(items):]):
                     if self.stop.is_set() or time.monotonic()>=end:raise TimeoutError
                     rec=d.records[idx]
                     if (idx in d.large_images.rows or rec.get('is_edit') or rec['bucket']!=k or
@@ -121,12 +132,13 @@ class Loader:
                                 if attempt or self.stop.is_set() or time.monotonic()>=end:raise
                                 worker.close()
                                 self.stop.wait(.3)
-                    if not DECODE_LOCK.acquire(timeout=max(0.,end-time.monotonic())):
+                    if not lock.acquire(timeout=max(0.,end-time.monotonic())):
                         raise TimeoutError
                     try:
                         if time.monotonic()>=end:raise TimeoutError
-                        items.append(d._load_item(idx,deadline=end))
-                    finally:DECODE_LOCK.release()
+                        with (self.channel.bind() if worker else nullcontext()):
+                            items.append(d._load_item(idx,deadline=end))
+                    finally:lock.release()
                 return self.stream._collate.collate_fn(items)
             finally:
                 if worker:worker.close()

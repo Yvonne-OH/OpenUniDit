@@ -327,12 +327,39 @@ def _stage_call(name, function, *args, **kwargs):
     return result
 
 
+# Only the standby BOS loader binds a separate IPC channel. Default
+# callers retain their original decoder, failure cooldown and cleanup list.
+from contextvars import ContextVar
+_standby_channel = ContextVar('standby_bos_channel', default=None)
+
+def _stranded():
+    channel = _standby_channel.get()
+    return _STRANDED if channel is None else channel.stranded
+
+class StandbyChannel:
+    def __init__(self):
+        self.client = _PersistentDecoderClient()
+        self.stranded = []
+
+    @contextmanager
+    def bind(self):
+        token = _standby_channel.set(self)
+        try:
+            yield
+        finally:
+            _standby_channel.reset(token)
+
+    def close(self):
+        with self.bind():
+            self.client.close()
+            _reap_stranded()
+
 def _reap_stranded():
-    for proc, directory in list(_STRANDED):
+    for proc, directory in list(_stranded()):
         if proc.poll() is not None:
             if directory is not None:
                 shutil.rmtree(directory, ignore_errors=True)
-            _STRANDED.remove((proc, directory))
+            _stranded().remove((proc, directory))
 
 
 class MediaError(RuntimeError):
@@ -1135,7 +1162,7 @@ class _PersistentDecoderClient:
 
     def _start(self):
         _reap_stranded()
-        if len(_STRANDED) >= _MAX_STRANDED:
+        if len(_stranded()) >= _MAX_STRANDED:
             raise MediaResourceError('isolated I/O stranded process limit reached')
         self.proc = subprocess.Popen(
             [sys.executable, os.path.abspath(__file__), '--persistent'],
@@ -1168,8 +1195,8 @@ class _PersistentDecoderClient:
                             stream.close()
                         except OSError:
                             pass
-                if proc.poll() is None and not any(item[0] is proc for item in _STRANDED):
-                    _STRANDED.append((proc, directory))
+                if proc.poll() is None and not any(item[0] is proc for item in _stranded()):
+                    _stranded().append((proc, directory))
 
     def request(self, request, timeout):
         if not math.isfinite(timeout) or timeout <= 0:
@@ -1243,6 +1270,9 @@ _PERSISTENT_DISABLED_UNTIL = 0.0
 
 def _persistent_decode_request(request, timeout):
     global _PERSISTENT_CLIENT
+    channel = _standby_channel.get()
+    if channel is not None:
+        return channel.client.request(request, timeout)
     if _PERSISTENT_CLIENT is None:
         _PERSISTENT_CLIENT = _PersistentDecoderClient()
     return _PERSISTENT_CLIENT.request(request, timeout)
@@ -1261,7 +1291,10 @@ def decode_isolated(request, timeout, context):
         request = dict(request)
         request.pop('_trace_context', None)
         return _persistent_decode_request(request, timeout)
-    if persistent_images and time.monotonic() >= _PERSISTENT_DISABLED_UNTIL:
+    standby = _standby_channel.get() is not None
+    if standby and request.get('bos') is None:
+        raise ValueError('standby channel requires BOS')
+    if persistent_images and (standby or time.monotonic() >= _PERSISTENT_DISABLED_UNTIL):
         # 常驻子进程解码图像: 省去每样本 fork + import + lmdb env open (~0.2-0.3s/样本,
         # 压测 192 路并发实测一次性路径 0.4s/样本 vs 常驻 ~0.1s); 大数组经 /dev/shm npy 回传。
         # stall 防护 (copy18 教训): 等待硬顶 cap=8s (健康解码 <1s, 等满 cap 即通道 stall),
@@ -1292,7 +1325,7 @@ def decode_isolated(request, timeout, context):
             if os.path.getsize(output) > output_limit:
                 raise MediaCapacityError('persistent output exceeds size limit')
             pixels = np.load(output, allow_pickle=False)
-            _PERSISTENT_DISABLED_UNTIL = 0.0  # 成功 → 立即恢复常驻通道 (存储自愈场景)
+            if not standby: _PERSISTENT_DISABLED_UNTIL = 0.0  # 成功 → 立即恢复常驻通道 (存储自愈场景)
             return pixels
         except Exception as exc:
             if request.get('bos') is not None:
@@ -1312,7 +1345,7 @@ def decode_isolated(request, timeout, context):
             print(f"[image] persistent decoder fallback: {type(exc).__name__}: {exc}; "
                   f"one-shot timeout reduced to {timeout:.3f}s", flush=True)
         finally:
-            if not any(path == directory and proc.poll() is None for proc, path in _STRANDED):
+            if not any(path == directory and proc.poll() is None for proc, path in _stranded()):
                 shutil.rmtree(directory, ignore_errors=True)
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError('isolated I/O timeout must be finite and positive')
@@ -1325,7 +1358,7 @@ def decode_isolated(request, timeout, context):
     request['_trace_context'] = context
     request['_deadline'] = started + timeout
     _reap_stranded()
-    if len(_STRANDED) >= _MAX_STRANDED:
+    if len(_stranded()) >= _MAX_STRANDED:
         raise MediaResourceError('isolated I/O stranded process limit reached')
     # Do not remove files under a live D-state child, and never wait without a deadline.
     directory = tempfile.mkdtemp(prefix="yisu-video-", dir="/tmp")
@@ -1398,7 +1431,7 @@ def decode_isolated(request, timeout, context):
             return np.load(output, allow_pickle=False)
     finally:
         if proc is not None and proc.poll() is None:
-            _STRANDED.append((proc, directory))
+            _stranded().append((proc, directory))
         else:
             shutil.rmtree(directory, ignore_errors=True)
 
