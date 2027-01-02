@@ -224,7 +224,7 @@ def eval_fixed_dev32(p, open3, hps3, cfg, dev_items, my_dev_indices, dev_cache, 
 def main():
     rank = int(os.environ["LOCAL_RANK"])
     world = int(os.environ["WORLD_SIZE"])
-    assert world == 8
+    assert world >= 1
     torch.cuda.set_device(rank)
     dev = torch.device("cuda", rank)
     dist.init_process_group("nccl", device_id=dev, timeout=datetime.timedelta(minutes=30))
@@ -235,7 +235,8 @@ def main():
 
     end_updates = int(sys.argv[1]) if len(sys.argv) > 1 else int(cfg["end_updates"])
     eval_every = int(cfg["eval_every"])
-    prompts_per_rank = int(cfg["prompts_per_round"]) // world
+    prompts_per_rank = max(1, int(cfg.get("prompts_per_rank", max(1, int(cfg["prompts_per_round"]) // 8))))
+    cfg["prompts_per_round"] = prompts_per_rank * world
     K = int(cfg["k_per_prompt"])
     M_strat = int(cfg["stratified_timesteps"])
     windows_n = int(cfg.get("updates_per_rollout", 2))

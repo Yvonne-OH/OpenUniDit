@@ -236,7 +236,7 @@ def load_gemini_key(cfg: dict) -> str:
 def main():
     rank = int(os.environ["LOCAL_RANK"])
     world = int(os.environ["WORLD_SIZE"])
-    assert world == 8
+    assert world >= 1
     torch.cuda.set_device(rank)
     dev = torch.device("cuda", rank)
     dist.init_process_group("nccl", device_id=dev, timeout=datetime.timedelta(minutes=30))
@@ -259,7 +259,8 @@ def main():
 
     end_updates = int(sys.argv[1]) if len(sys.argv) > 1 else int(cfg["end_updates"])
     eval_every = int(cfg["eval_every"])
-    prompts_per_rank = int(cfg["prompts_per_round"]) // world
+    prompts_per_rank = max(1, int(cfg.get("prompts_per_rank", max(1, int(cfg["prompts_per_round"]) // 8))))
+    cfg["prompts_per_round"] = prompts_per_rank * world
     K = int(cfg["k_per_prompt"])
     M_strat = int(cfg["stratified_timesteps"])
     windows_n = int(cfg.get("updates_per_rollout", 2))
@@ -392,7 +393,8 @@ def main():
         ok_t = torch.tensor([len(groups), gem_ok], device=dev, dtype=torch.long)
         dist.all_reduce(ok_t)
         total_valid_groups, total_gem_ok = int(ok_t[0].item()), int(ok_t[1].item())
-        if total_valid_groups < int(cfg.get("min_valid_groups", 10)):
+        min_vg = min(int(cfg.get("min_valid_groups", 10)), max(1, int(round(0.625 * cfg["prompts_per_round"]))))
+        if total_valid_groups < min_vg:
             if rank == 0:
                 print(f"[warn round={rnd}] only {total_valid_groups}/{cfg['prompts_per_round']} valid groups (gem_ok={total_gem_ok}), skipping round", flush=True)
             continue

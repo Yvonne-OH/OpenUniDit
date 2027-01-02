@@ -14,5 +14,5 @@ test ! -e COMPLETE
 echo "JOB_START $(date '+%F %T') host=$(hostname)" | tee -a logs/job.log
 nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader | tee -a logs/job.log
 
-python -B -u -m torch.distributed.run --standalone --nproc-per-node=8 --max-restarts=0 \
+python -B -u -m torch.distributed.run --standalone --nproc-per-node="$(nvidia-smi --query-gpu=index --format=csv,noheader | wc -l | tr -d " ")" --max-restarts=0 \
   --log-dir "$PWD/logs/torch" --redirects 3 train_art_gemini_v3.py "${1:-80}" 2>&1 | tee -a logs/job.log
