@@ -1,0 +1,67 @@
+components:
+  text_encoder:
+    attn_implementation: sdpa
+    enable_thinking: false
+    frozen_inference_mode: true
+    gdn_graph_max_chunks: 10
+    gdn_graph_max_entries: 32
+    layer: -1
+    local_files_only: true
+    max_length: 640
+    padding_side: right
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    reference_gdn_cuda_graph: true
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    tokenizer_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Qwen3.5-9B
+    type: qwen3_5
+    use_chat_template: true
+  wan_vae:
+    local_files_only: true
+    pretrained_path: /home/jovyan/pfs/users/zhanqian.wu/ckpt/Wan2.2-TI2V-5B-Diffusers
+    subfolder: vae
+    type: AutoencoderKLWan
+mhc:
+  enabled: false
+  init_mode: transfer
+  mhc_mapping_fp32: true
+  n_streams: 4
+  routing_backend: fused
+  sinkhorn_iters: 20
+model:
+  activation_checkpointing: false
+  activation_checkpointing_ratio: 1.0
+  adaln_rank: 64
+  adaln_type: basis
+  dim: 3840
+  ffn_dim: 11520
+  final_image_only: true
+  fused_ops: true
+  heads: 30
+  in_channels: 48
+  layers: 36
+  out_channels: 48
+  packed_dit: true
+  patch_size:
+  - 1
+  - 1
+  - 1
+  rope_axes_dims:
+  - 16
+  - 48
+  - 48
+  - 16
+  rope_theta: 10000.0
+  text_dim: 4096
+  text_trans:
+    enabled: true
+    heads: 30
+    layers: 2
+scheduler:
+  dynamic_shift: false
+  logit_std: 1.5
+  num_train_timesteps: 1000
+  shift: 3.0
+  timestep_sampling: logit_normal
+  type: flow_matching
+  validation_shift: 3.0
+stage: stage_1

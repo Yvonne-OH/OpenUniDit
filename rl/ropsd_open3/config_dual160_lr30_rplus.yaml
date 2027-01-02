@@ -1,0 +1,34 @@
+ac_ratio: 0.75
+base: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/base.yaml
+cfg: 3.0
+clip: 1.0
+lora:
+  alpha: 32.0
+  rank: 32
+  targets:
+  - qkv
+  - out
+  - ff0
+  - ff2
+lr: 3.0e-4
+ema_decay: 0.85
+band_limit: true
+band_cutoff: 0.4375
+prompts_per_step: 32
+k_per_prompt: 4
+expect_start_step: 60
+end_step: 160
+eval_every: 10
+auto_stop_drop: 0.015
+resume_from: ../fast_dual60/checkpoints/step-0060.pt
+base_scores_path: ../fast30_v2/eval/step000/scores.json
+seed: 861223
+shift: 3.0
+size: 1024
+steps: 28
+swanlab:
+  config_source: /home/jovyan/pfs/users/zhanqian.wu/code/model_exp/configs/stage_1_5b_qwen35_9b_tar_7hd_copy11.yaml
+  enabled: true
+  project: giga-exp-image
+  experiment_name: EMA48000-PickaPic-PE-Open3-DualFast160-lr30-RPlus
+weights: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/upgrade185_7hd_20261231/checkpoints/ema/step-00048000.safetensors

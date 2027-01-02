@@ -1,0 +1,28 @@
+ac_ratio: 0.75
+base: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/base.yaml
+cfg: 3.0
+clip: 1.0
+lora:
+  alpha: 32.0
+  rank: 32
+  targets:
+  - qkv
+  - out
+  - ff0
+  - ff2
+lr: 1.2e-4
+ema_decay: 0.9
+prompts_per_step: 32
+k_per_prompt: 4
+end_step: 60
+eval_every: 10
+resume_from: ../checkpoints/step-0020.pt
+seed: 861223
+shift: 3.0
+size: 1024
+steps: 28
+swanlab:
+  config_source: /home/jovyan/pfs/users/zhanqian.wu/code/model_exp/configs/stage_1_5b_qwen35_9b_tar_7hd_copy11.yaml
+  enabled: true
+  project: giga-exp-image
+weights: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/upgrade185_7hd_20261231/checkpoints/ema/step-00048000.safetensors
