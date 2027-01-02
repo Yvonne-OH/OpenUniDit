@@ -1,0 +1,43 @@
+ac_ratio: 0.75
+base: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/base.yaml
+weights: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/upgrade185_7hd_20261231/checkpoints/ema/step-00048000.safetensors
+prompts_root: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/ropsd_open3_v1/pickapic
+dev_dir: /home/jovyan/pfs/users/zhanqian.wu/exp/giga_exp_image/art1024_7hd8k_gemini_v2_20261231/ropsd_open3_v1/dev
+hpsv3_assets: /home/jovyan/pfs/users/zhanqian.wu/ckpt/image_reward/HPSv3
+cfg: 3.0
+shift: 3.0
+size: 1024
+steps: 28
+collect_batch: 4
+s_min: 0.15
+s_max: 0.88
+stratified_timesteps: 8
+prompts_per_round: 16
+k_per_prompt: 12
+updates_per_rollout: 2
+end_updates: 120
+eval_every: 10
+auto_stop_sigma_drop: 0.30
+lora:
+  alpha: 64.0
+  rank: 32
+  targets:
+  - qkv
+  - out
+  - ff0
+  - ff2
+lr: 3.0e-4
+clip: 1.0
+gain: 1.0
+kl: 1.0e-5
+reference_noise: 0.8
+reward_weights:
+  pickscore: 1.0
+  clipscore: 1.0
+  hpsv3: 1.0
+seed: 861223
+swanlab:
+  config_source: /home/jovyan/pfs/users/zhanqian.wu/code/model_exp/configs/stage_1_5b_qwen35_9b_tar_7hd_copy11.yaml
+  enabled: true
+  project: giga-exp-image
+  experiment_name: EMA48000-ART-Official-PickCLIP-HPSv3-K12-lr3e4
