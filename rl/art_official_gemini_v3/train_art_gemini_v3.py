@@ -111,7 +111,7 @@ def score_v3_batch(v3_scorer, pil_imgs: list, prompt: str) -> list:
         for j, im in enumerate(pil_imgs):
             fp = os.path.join(td, f"{j:02d}.png")
             im.save(fp, compress_level=1)
-            scores.append(float(v3_scorer.score(fp, prompt, "alignment")["reward"]))
+            scores.append(float(v3_scorer.score(fp, dimension="alignment", caption=prompt)["reward"]))
     return scores
 
 
