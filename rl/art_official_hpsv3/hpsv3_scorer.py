@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
 import torch
+from torch import nn
 from PIL import Image, ImageOps
 from safetensors.torch import load_file
 from transformers import AutoConfig, AutoProcessor, Qwen2VLForConditionalGeneration
