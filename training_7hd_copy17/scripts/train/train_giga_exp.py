@@ -25,6 +25,13 @@ THIRDPARTY = ROOT / "thirdparty"  # fa3 copied here (no symlink)
 if str(THIRDPARTY) not in sys.path:
     sys.path.insert(0, str(THIRDPARTY))
 
+# Consume the shell-selected configuration before importing tracking SDKs.
+if __name__ == "__main__":
+    from scripts.train.swanlab_config17 import training_config
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default="configs/stage_1.yaml")
+    _startup = training_config(ROOT / parser.parse_args().config)
+
 import torch
 import torch.distributed as dist
 import swanlab
@@ -636,6 +643,29 @@ def save_torch_weights(state, target, metadata):
         progress = dict(metadata, weights_stamp=[temporary.stat().st_size, temporary.stat().st_mtime_ns])
         atomic_write(target.with_suffix(".json"), lambda p: p.write_text(json.dumps(progress, sort_keys=True)))
     atomic_write(target, publish)
+
+
+def _resume_swanlab(logger, api_key, **options):
+    from swanlab.exceptions import AuthenticationError
+
+    # Only the login request is safe to repeat. A failed init may already
+    # have reached the server even when has_run() is still false.
+    for attempt in range(3):
+        if swanlab.has_run():
+            raise RuntimeError("SwanLab run already active")
+        try:
+            if not swanlab.login(api_key=api_key, relogin=True, save=False, timeout=10):
+                raise RuntimeError("SwanLab login unavailable")
+            break
+        except AuthenticationError:
+            if attempt == 2 or swanlab.has_run():
+                raise
+            delay = (1, 3)[attempt]
+            logger.warning("SwanLab AuthenticationError before init, retry in %ds", delay)
+            time.sleep(delay)
+    if swanlab.has_run():
+        raise RuntimeError("SwanLab run already active")
+    return swanlab.init(mode="online", resume="must", **options)
 
 
 def swanlab_run_identity(run_file, options, step):
@@ -1253,7 +1283,7 @@ def _safe_log(tracker, run, payload, step, logger=None):
     try:
         tracker.log(payload, step=step)
     except Exception as exc:
-        message = f"tracker log 失败, 本次跳过 (训练继续): {repr(exc)}"
+        message = f"tracker log 失败, 本次跳过 (训练继续): {type(exc).__name__}"
         if logger is not None:
             logger.warning("⚠️ %s", message)
         else:
@@ -1610,12 +1640,10 @@ def print_banner(cfg, rank):
 
 
 def main(cleanup):
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/stage_1.yaml")
-    args = parser.parse_args()
-    # 开启 TF32: Tensor Core matmul 加速 fp32 计算 (2026-11-25 实测 GPU 功率仅 50%)
+    global _startup
+    cfg, swanlab_key = _startup
+    del _startup
     torch.set_float32_matmul_precision("high")
-    cfg = yaml.safe_load((ROOT / args.config).read_text()) if not Path(args.config).is_absolute() else yaml.safe_load(Path(args.config).read_text())
     sigma_sampler = TrainingSigmaSampler(cfg["scheduler"])
     from optimizations.training_gc import TrainingGC
     gc_policy = TrainingGC(cfg["training"].get("manual_gc_interval", 0))
@@ -1632,8 +1660,8 @@ def main(cleanup):
         if type(training.get(key, False)) is not bool:
             raise ValueError(f"{key} must be boolean")
     sl = cfg["logging"]["swanlab"]
-    if sl.pop("api_key", None) or not os.environ.get("SWANLAB_API_KEY") or sl.get("new_run_on_restart"):
-        raise ValueError("copy17 requires environment-only SwanLab credentials and original run")
+    if "api_key" in sl or sl.get("new_run_on_restart"):
+        raise ValueError("copy17 requires sanitized SwanLab configuration and original run")
     fixed_validation_plan(cfg)
     # distributed.timeout_seconds 应用到 default PG (原裸调用用 torch/DS 默认 1800s,
     # yaml 里的 7200s 从未生效; 2026-11-19 数据挂起事故里 watchdog 提前到 30min 团灭)
@@ -1956,12 +1984,13 @@ def main(cleanup):
             atomic_write(swanlab_dir / "run-copy17.json", lambda p: p.write_text(json.dumps(
                 dict(id=run_id, resume_step=step, previous_id=previous["id"]))))
             logger.info("SwanLab run=%s name=%s resume_step=%d", run_id, run_name, step)
-            swanlab_run = swanlab.init(project=sl_cfg["project"], name=run_name, id=run_id, resume="allow", log_dir=str(swanlab_dir), config=cfg)
+            swanlab_run = _resume_swanlab(logger, swanlab_key, project=sl_cfg["project"], name=run_name, id=run_id, log_dir=str(swanlab_dir), config=cfg)
         except Exception as exc:
             # 云端被删/网络故障只降级为 console 日志, 训练不因此中断
-            logger.warning("⚠️ swanlab init 失败, 本次运行降级为 console 日志: %s", repr(exc))
+            logger.warning("SwanLab init failed (%s), continuing with console logging", type(exc).__name__)
             swanlab_run = None
 
+    del swanlab_key
     sigma_bucket_ema = [float("nan")] * SIGMA_BUCKETS  # rank0: 各 sigma 桶 loss 的 EMA (α=0.1)
     log_every = int(cfg["logging"].get("log_every_n_steps", 1))
     monitor = TrainingMonitor(cfg, device, engine.module, mhc_enabled=mhc_config(cfg)["enabled"],
@@ -2658,7 +2687,7 @@ def main(cleanup):
         try:
             swanlab.finish()
         except Exception as exc:  # 收尾失败不影响退出状态
-            print(f"⚠️ swanlab finish 失败 (忽略): {repr(exc)}", file=sys.stderr)
+            print(f"⚠️ swanlab finish 失败 (忽略): {type(exc).__name__}", file=sys.stderr)
 
     if exports is not None:
         collective(lambda: exports.drain() if rank == 0 else None)

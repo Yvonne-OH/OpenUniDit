@@ -39,13 +39,17 @@ MASTER_ADDR=${MASTER_ADDR:-127.0.0.1}
 port=${MASTER_PORT:-29545}
 
 # CPU preflight also works on a login node. Ignore platform banners when reading output_dir.
-preflight=$("$PYTHON_EXEC" - "$config" <<'PY' | grep -E '^/|^connections='
+preflight=$("$PYTHON_EXEC" - "$config" <<'PY' | grep -E '^/|^connections=|^inline=1$'
 import json
 import sys
 from pathlib import Path
 import yaml
 
-cfg = yaml.safe_load(Path(sys.argv[1]).read_text())
+from scripts.train.swanlab_config17 import load_config
+cfg, inline = load_config(sys.argv[1])
+if inline:
+    print("inline=1")
+del inline
 tc = cfg["components"]["text_encoder"]
 encoder = Path(tc["pretrained_path"])
 manifest = json.loads((encoder / "download_manifest.json").read_text())
@@ -61,7 +65,7 @@ init = training.get("init_from")
 if init is not None or training.get("initial_resume_from") is not None or training.get("resume_mode") != "state":
     raise ValueError("copy17 requires full state, no initialization")
 assert all(type(training[k]) is bool for k in ("overlap_second_micro_cpu_plan", "async_snapshot_export"))
-assert not cfg["logging"]["swanlab"].get("api_key")
+assert "api_key" not in cfg["logging"]["swanlab"]
 assert not cfg["logging"]["swanlab"].get("new_run_on_restart")
 out = Path(cfg["output_dir"])
 assert out.is_absolute()
@@ -157,7 +161,12 @@ if [[ "${GIGA_DRY_RUN:-0}" == 1 ]]; then
   exit 0
 fi
 
-: "${SWANLAB_API_KEY:?copy17 requires SWANLAB_API_KEY via environment}"
+# Inline keys are installed inside each rank, never printed or passed as argv.
+if [[ "$preflight" == *inline=1* ]]; then
+  unset SWANLAB_API_KEY
+else
+  : "${SWANLAB_API_KEY:?copy17 requires SwanLab credentials}"
+fi
 driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | sed -n '1p')
 libcuda="/usr/lib/x86_64-linux-gnu/libcuda.so.$driver"
 if [[ -f "$libcuda" ]]; then

@@ -236,7 +236,7 @@ class BlockPrefetcher:
 
     @property
     def active(self):
-        return next(iter(self.inflight.values()), None)
+        return next(iter(self.inflight.copy().values()), None)
 
     def admit(self, tag, specs):
         if tag in self.requests:
@@ -398,6 +398,9 @@ class ReadyDispatcher:
         self.backfill = None
         self.rescue_seconds = None
         self.rescue_head = None
+        # Single writer ReadySwitch publishes a tag only after MIN confirms
+        # no common decoded batch. No cursor or reservation ownership transfer.
+        self.blocked_frontier = None
         self.discards = set()
         self.decode_cursor = None
         self.decode_end = None
@@ -476,8 +479,12 @@ class ReadyDispatcher:
         if self.rescue_head!=tag:
             self.rescue_head=tag
             self.since=now
-        if not pre.failure(tag) and now-self.since < self.rescue_seconds:
-            return None
+        failed=pre.failure(tag)
+        if not failed:
+            if now-self.since < self.rescue_seconds:
+                return None
+            if self.dual and self.blocked_frontier != tag:
+                return None
         output=[]
         for epoch,offset,idx in request:
             spec=self.specs_fn([idx])
@@ -487,6 +494,9 @@ class ReadyDispatcher:
                 if key not in pre.requests.get(tag,()) or not row.get('ready'):
                     idx=('reserve185',idx,row.get('failure','late'))
             output.append((epoch,offset,idx))
+        # Recheck after metadata lookup, which can release the GIL.
+        if not failed and self.dual and self.blocked_frontier != tag:
+            return None
         return output
 
     def publish_decode_end(self, cursor):

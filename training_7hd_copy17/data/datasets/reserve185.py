@@ -20,6 +20,19 @@ class Reserve:
             if v.shape[1:]!=(256,4) or v.dtype!=np.int32 or not 0<=rank<256:
                 raise ValueError('PFS standby dimensions')
             self.pools[k]=v
+        # Copy18 frozen tail extension. Keep the configured base and ledger intact.
+        if [len(self.pools[k]) for k in ('1024_square','512_square','256_square')] != [512,5,2]:
+            raise ValueError('unexpected base reserve layout')
+        import io
+        raw=Path(__file__).with_name('standby-1024_square.npy').read_bytes()
+        if hashlib.sha256(raw).hexdigest()!='6befc60e1c7af02f2318a124fd74d41fbd0cbb53e99ef3005d89e9992237dd4a':
+            raise ValueError('reserve extension fingerprint')
+        expanded=np.load(io.BytesIO(raw),allow_pickle=False)
+        if (expanded.dtype!=np.int32 or expanded.shape!=(918,256,4)
+                or not np.array_equal(expanded[:512],self.pools['1024_square'])):
+            raise ValueError('reserve extension prefix')
+        expanded.flags.writeable=False
+        self.pools['1024_square']=expanded
         self.groups=[(k,i) for k in ('1024_square','512_square','256_square')
                      for i in range(len(self.pools[k]))]
         # Append rather than renumbering the 135 previously published groups.

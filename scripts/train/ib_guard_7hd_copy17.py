@@ -49,7 +49,7 @@ with open(sys.argv[2], "x", encoding="utf-8") as f:
         with tempfile.TemporaryDirectory(prefix="ib-guard-") as folder:
             result = Path(folder) / "settings.json"
             subprocess.run([str(python), "-c", script, str(path), str(result)],
-                           check=True, stdout=subprocess.DEVNULL, timeout=60)
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
             training = json.loads(result.read_text(encoding="utf-8"))
     if (training.get("resume_mode") != "state" or training.get("init_from") is not None
             or training.get("initial_resume_from") is not None):
@@ -463,11 +463,18 @@ if __name__=="__main__":
         sys.exit(bool(errors))
     if os.getenv("CONFIG") or os.getenv("GIGA_RUN_ID") or any(os.getenv(k)=="1" for k in ("GIGA_CHECK_ONLY","GIGA_DRY_RUN")):
         sys.exit("Guard requires the standard stage-1 config and run directory")
-    output = read_output_dir(CONFIG)
-    if args.allow_weights or not os.environ.get("SWANLAB_API_KEY"):
-        sys.exit("copy17 requires strict state resume and environment SwanLab credentials")
+    try:
+        output = read_output_dir(CONFIG)
+    except Exception:
+        sys.exit("Invalid copy17 output configuration")
+    # The rank launcher validates inline or environment credentials.
+    if args.allow_weights:
+        sys.exit("copy17 requires strict state resume")
     if int(os.environ.get("RANK", "0")) == 0:
-        args.init_path = read_init_path(CONFIG)
+        try:
+            args.init_path = read_init_path(CONFIG)
+        except Exception:
+            sys.exit("Invalid copy17 resume configuration")
     for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
         signal.signal(sig,interrupt)
     sys.exit(guarded(args,output))

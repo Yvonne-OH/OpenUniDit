@@ -1,6 +1,6 @@
 """Cross-rank selection of a complete, already decoded update. Main thread owns all votes."""
 import queue, threading, time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import torch
 import torch.distributed as dist
 from data.datasets.reserve185 import RECOVERABLE
@@ -35,6 +35,8 @@ class ReadySwitch:
             from data.sdk.split_ready14 import Decoded
             self.items=Decoded(stream._dispatcher.dual)
             self.decoded_cap=sum(self.items.credits.capacity)//4
+        from optimizations.dual_runtime185 import build
+        self.dual=build(self)
         while stream._warm_buffer:self.inbox.put(stream._warm_buffer.popleft())
         self.thread=threading.Thread(target=self._receive,daemon=True,name='decoded-buckets')
         self.thread.start()
@@ -49,6 +51,7 @@ class ReadySwitch:
 
     def close(self):
         self.stop.set()
+        self.dual.close()
         if self.pool is not None:self.pool.shutdown(wait=True,cancel_futures=True)
         self.thread.join(timeout=5)
         if self.thread.is_alive():raise RuntimeError('bucket receiver did not shut down')
@@ -60,48 +63,6 @@ class ReadySwitch:
         dist.all_reduce(v,op=dist.ReduceOp.MIN)
         return v.tolist()
 
-    def _standby(self,tag,original):
-        reserve=self.stream.data.reserve185
-        for attempt in range(2):
-            group=self.world+10000
-            if not self.rank:
-                try:group=reserve.assign(tag,original,attempt)
-                except Exception:group=-1
-            group=self._vote([group])[0]
-            if not 0<=group<reserve.capacity:raise RuntimeError('native PFS allocation failed or exhausted')
-            ok=1
-            try:batch=reserve.load(self.stream,group)
-            except RECOVERABLE:ok=0
-            except Exception:ok=-1
-            status=self._vote([ok])[0]
-            if status<0:raise RuntimeError('native PFS configuration or executor failed')
-            if status:
-                if not self.rank:self.stream.logger.warning('READY185 standby tag=%s original=%s actual=%s group=%d',tag,original,reserve.groups[group][0],group)
-                return tag,batch,None
-        raise RuntimeError('native PFS standby failed twice')
-
-    def _load_native(self,group):
-        # No training RNG or collectives in this worker. Native-only reserve.
-        try:
-            reserve=self.stream.data.reserve185
-            b=reserve.load(self.stream,group)
-            k=reserve.groups[group][0]
-            _,_,_,h,w=b['pixel_values'].shape
-            if h!=w or k!=f'{w}_square' or b['pixel_values'].shape[:3]!=(4,3,1):
-                raise ValueError('standby batch shape')
-            return 1,b
-        except RECOVERABLE:
-            return -1,None
-        except Exception:
-            return -2,None
-
-    def _schedule(self,tag,original,attempt):
-        # The only owner of the immutable assignment ledger runs its IO off-thread.
-        # No worker issues a collective or advances the cursor.
-        reserve=self.stream.data.reserve185
-        future=self.pool.submit(reserve.assign,tag,original,attempt) if self.rank==0 else None
-        self.native=(tag,attempt,None,future,time.monotonic())
-
     def select(self):
         stream=self.stream
         c=stream.cursor
@@ -109,6 +70,8 @@ class ReadySwitch:
         first=c.frontier
         end=min(first+self.width,c.length,(first//self.period+1)*self.period)
         until=time.monotonic()+self.limit
+        stalled=None
+        dispatcher=getattr(stream,'_dispatcher',None)
         while True:
             try:
                 stream._check_dispatcher()
@@ -130,65 +93,35 @@ class ReadySwitch:
             # dominate bad until every peer has released its decode pins.
             local=[-2 if i>=end or i not in self.items else (-1 if self.items[i][2] else 1)
                    for i in range(first,first+self.width)]
-            # 0 pending, 1 complete, negative retry/fatal. Only the main
-            # thread votes. Every rank takes the same branch on this result.
-            code=0
-            pending=2**30
-            allocation=pending
-            if self.native is not None:
-                tag,attempt,group,future,begun=self.native
-                if tag!=(c.epoch,first):
-                    self.error=RuntimeError('stale pending replacement')
-                elif group is None:
-                    if self.rank==0 and future.done():
-                        try:
-                            allocation=future.result(timeout=0)
-                            if type(allocation)!=int or not 0<=allocation<stream.data.reserve185.capacity:
-                                allocation=-1
-                        except Exception:
-                            allocation=-1
-                elif future.done():
-                    try:code=future.result(timeout=0)[0]
-                    except Exception:code=-2
-                else:code=-3
-            status,low,neg,ready,assigned,*states=self._vote([
-                int(self.error is None and time.monotonic()<until),first,-first,code,allocation]+local)
+            status,low,neg,*states=self._vote([
+                int(self.error is None and time.monotonic()<until),first,-first]+local)
             if not status or low!=-neg:
                 raise RuntimeError('global ready vote failed, timed out or cursor diverged') from self.error
             states=states[:end-first]
             self.common_ready=states.count(1)
-            if self.pool is not None and states[0]==-1:
-                if ready==-2:raise RuntimeError('native configuration or executor failed')
-                if self.native is None:
-                    self._schedule((c.epoch,first),order[first],0)
-                elif group is None:
-                    if assigned!=pending:
-                        if not 0<=assigned<stream.data.reserve185.capacity:
-                            raise RuntimeError('invalid native allocation')
-                        self.native=(tag,attempt,assigned,self.pool.submit(self._load_native,assigned),begun)
-                elif ready==-1:
-                    if attempt:raise RuntimeError('native PFS standby failed twice')
-                    # Join before retry. No overlap between native decoders.
-                    future.result(timeout=0)
-                    self._schedule(tag,order[first],1)
-                elif ready==1:
-                    batch=future.result(timeout=0)[1]
-                    self.native=None
-                    self.items.pop(first)
-                    if not self.rank:
-                        stream.logger.warning('READY185 standby tag=%s original=%s actual=%s group=%d elapsed=%.3f alternatives=%d',tag,order[first],stream.data.reserve185.groups[group][0],group,time.monotonic()-begun,self.common_ready)
-                    return tag,batch,None
-                if not self.common_ready:
-                    time.sleep(.015)
-                    continue
+            # A slow head is still useful while another original tag is
+            # globally ready. Let it finish with its pins and credits intact.
+            if dispatcher is not None and getattr(dispatcher,'dual',None) is not None:
+                if states[0]==-2 and not self.common_ready:
+                    now=time.monotonic()
+                    if stalled is None:stalled=now
+                    if now-stalled>=.25 and dispatcher.blocked_frontier is None:
+                        dispatcher.blocked_frontier=(c.epoch,first)
+                        if not self.rank:
+                            stream.logger.info('READY185 no_common frontier=%d grace_ms=%d',first,int((now-stalled)*1000))
+                else:
+                    dispatcher.blocked_frontier=None
+            self.dual.observe(first,force=states[0]==-1)
+            if states[0]==-1:
+                tag=(c.epoch,first)
+                group,batch=self.dual.replace(tag,order[first],stream)
+                self.dual.frontier=first+1
+                self.dual.fill()
+                self.items.pop(first)
+                return tag,batch,None
             picked=choose(order,first,states)
             if picked is not None:
                 if picked!=first and not self.rank:
                     stream.logger.info('READY185 switch frontier=%d requested=%s tag=%d actual=%s',first,order[first],picked,order[picked])
                 return self.items.pop(picked)
-            if states[0]==-1:
-                # All peers released this exact request. No intact alternate currently ready.
-                out=self._standby((c.epoch,first),order[first])
-                self.items.pop(first)
-                return out
             time.sleep(.015)

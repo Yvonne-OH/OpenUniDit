@@ -15,3 +15,14 @@
 - weights 与 ema 中的 step 文件是相对软链。两条链安装后通过一次目录重命名发布 checkpoints/.pairs/<generation>。读取前检查两文件可读。迁移应连同隐藏目录 .pairs 一起保持相对路径，或将两个链接解引用为普通文件。另保留 weights/latest.pt 与 latest.json。恢复训练还需要对应的 state、TAR 记录及原计划路径。
 - 回到 copy16 前先确认所有异步代已完成。旧版清理逻辑不认识未完成导出的保护标记。不要删除失败代，不要覆盖同名 step。copy17 同名重跑拒绝覆盖，原代清单可重试。
 - 回归入口为 test185.py、双进程 Gloo 的 test_cpu_plan16.py 和 tests/test_snapshot_export.py。后者可设置 BASELINE 指向脱敏 training_7hd_copy16 做旧版比对。已完成 CPU 和真实断点只读格式检查。未验证 256 卡实际训练、整模导出耗时和峰值内存、真实 NFS 故障与锁语义、SwanLab 在线连接。
+
+## 双源热备的部署依赖
+
+在启动前将以下两个现场文件放回本目录下的对应位置。它们不随源码分发。恢复已有训练时须沿用原计划、备用映射、双源清单和分配账本，不能重新编号。
+
+- `data/datasets/standby-1024_square.npy` 保存旧池追加的 406 组映射。加载器校验文件摘要，原有 519 组的编号保持不变。
+- `optimizations/dual185.lock.json` 保存现场根目录 `root` 和两份清单的 SHA-256 摘要 `bos`、`pfs`。各源目录下需要原 `manifest.json` 及其引用的桶索引。所有训练节点必须能读取相同文件。
+
+已有替换记录按原组回放。新替换优先选择同桶、全卡解码就绪的 BOS 组，PFS 按需加载。核验时分别看 `DUAL185 snapshot` 的余量和就绪数，以及 `DUAL185 hit` 记录的实际替换。
+
+SwanLab 凭据由现场私有配置或环境提供。含凭据的配置留在现场并限制为仅所有者可读写。恢复时沿用原 run。
