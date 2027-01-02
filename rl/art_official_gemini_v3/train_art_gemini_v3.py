@@ -28,7 +28,7 @@ import yaml
 from core import collect_batched_cached, direction, objective, schedule, stratified_focused_indices
 from gemini_judge import JointGeminiJudge
 from policy import GigaV2
-from reward import Open3
+from open3_reward import Open3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
