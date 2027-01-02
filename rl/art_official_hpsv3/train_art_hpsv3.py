@@ -246,6 +246,20 @@ def main():
     params = p.trainable
     assert len(params) == 288
     opt = torch.optim.AdamW(params.values(), lr=float(cfg["lr"]), betas=(0.9, 0.999), weight_decay=1e-4, eps=1e-8)
+    ema_decay = float(cfg.get("ema_decay", 0.90))
+    ema_params = {k: v.detach().clone() for k, v in params.items()}
+
+    def swap_to_ema():
+        backup = {k: v.detach().clone() for k, v in params.items()}
+        with torch.no_grad():
+            for k, v in params.items():
+                v.copy_(ema_params[k])
+        return backup
+
+    def restore_from_backup(backup):
+        with torch.no_grad():
+            for k, v in params.items():
+                v.copy_(backup[k])
 
     updates = 0
     train_rows = load_train_prompts(Path(cfg["prompts_root"]))
@@ -344,7 +358,7 @@ def main():
             hps3_ms.append(float(np.mean(h3_vals)))
             fused = fuse_official_hpsv3(picks, clips, h3_vals, cfg["reward_weights"])
             if fused is not None:
-                guide, rms = direction(ends, fused)
+                guide, rms = direction(ends, fused, band_limit=cfg.get('band_limit', 0.375))
                 if guide is not None:
                     groups.append(dict(pidx=pidx, cond=train_cache[pidx], paths=paths, guide=guide, rms=rms))
         hps3.to_cpu()
@@ -360,7 +374,7 @@ def main():
             check_stop()
             t_upd = time.time()
             opt.zero_grad(set_to_none=True)
-            totals = torch.zeros(4, device=dev, dtype=torch.float64)
+            totals = torch.zeros(5, device=dev, dtype=torch.float64)
             local_count = max(1, len(groups) * per_w * M_strat)
             for g in groups:
                 cond_gpu = (g["cond"][0].to(dev), g["cond"][1].to(dev))
@@ -373,15 +387,23 @@ def main():
                     picks_t = stratified_focused_indices(list(range(len(traj))), M_strat, rng_t)
                     for tid in picks_t:
                         x_cpu, s, dt, old_cpu = traj[tid]
-                        v = p.predict_batch(x_cpu.to(dev, dtype=torch.float32), s, cond_gpu, cfg["cfg"]).float()
-                        loss, masked, energy = objective(
-                            v, old_cpu.to(v), s, dt, delta, float(cfg["reference_noise"]), float(cfg["kl"])
+                        x_gpu = x_cpu.to(dev, dtype=torch.float32)
+                        kl_base = float(cfg.get("kl_base", 0.05))
+                        v_ref = None
+                        if kl_base > 0.0:
+                            with torch.no_grad(), p.base_mode():
+                                v_ref = p.predict_batch(x_gpu, s, cond_gpu, cfg["cfg"]).float()
+                        v = p.predict_batch(x_gpu, s, cond_gpu, cfg["cfg"]).float()
+                        loss, masked, energy, base_drift = objective(
+                            v, old_cpu.to(v), s, dt, delta, float(cfg["reference_noise"]), float(cfg["kl"]),
+                            v_ref=v_ref, kl_base=kl_base,
                         )
                         (loss / float(local_count)).backward()
                         totals[0] += loss.detach().double()
                         totals[1] += masked.double()
                         totals[2] += energy.double()
                         totals[3] += 1.0
+                        totals[4] += base_drift.double()
                     traj.clear()
 
             dist.all_reduce(totals)
@@ -393,6 +415,9 @@ def main():
 
             grad_norm = float(torch.nn.utils.clip_grad_norm_(params.values(), float(cfg["clip"]), error_if_nonfinite=True).item())
             opt.step()
+            with torch.no_grad():
+                for k, v in params.items():
+                    ema_params[k].mul_(ema_decay).add_(v.detach(), alpha=1.0 - ema_decay)
             updates += 1
             cur_hash = synced_hash()
             assert cur_hash != prev_hash
@@ -406,6 +431,8 @@ def main():
                 loss=float(totals[0].item() / cnt),
                 masked_frac=float(totals[1].item() / cnt),
                 mean_energy=float(totals[2].item() / cnt),
+                base_kl_mse=float(totals[4].item() / cnt),
+                ema_delta_norm=round(lora_delta_norm(ema_params, lora_scale), 4) if rank == 0 else 0.0,
                 grad_norm=grad_norm,
                 lora_delta_norm=round(d_norm, 4),
                 train_pick=round(float(np.mean(pick_ms)), 5),
@@ -429,15 +456,20 @@ def main():
                         dict(
                             updates=updates, round=rnd, spec=spec, metrics=metrics,
                             lora={k: v.detach().cpu() for k, v in params.items()},
+                            lora_ema={k: v.detach().cpu() for k, v in ema_params.items()},
                             optimizer=opt.state_dict(),
                         ),
                         tmp,
                     )
                     tmp.replace(ck_path)
                 dist.barrier()
-                _, ev_sum = eval_fixed_dev32(
-                    p, open3, hps3, cfg, dev_items, my_dev_indices, dev_cache, updates, rank, world, base_scores=base_rows
-                )
+                _bak = swap_to_ema()
+                try:
+                    _, ev_sum = eval_fixed_dev32(
+                        p, open3, hps3, cfg, dev_items, my_dev_indices, dev_cache, updates, rank, world, base_scores=base_rows
+                    )
+                finally:
+                    restore_from_backup(_bak)
                 stop_flag = torch.tensor([0], device=dev)
                 if rank == 0 and ev_sum is not None:
                     csig = float(ev_sum["official_hps3_sigma"])

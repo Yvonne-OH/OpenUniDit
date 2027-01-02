@@ -1,5 +1,6 @@
-"""5B Dense DiT with full 36-layer LoRA, packed_dit=True, fused_ops=True, and batched CFG prediction."""
+"""5B Dense DiT with full 36-layer LoRA, packed_dit=True, fused_ops=True, batched CFG, and zero-VRAM base_mode()."""
 from collections import OrderedDict
+import contextlib
 import math
 from pathlib import Path
 import time
@@ -19,12 +20,15 @@ class LoRALinear(nn.Module):
         self.rank = int(rank)
         self.alpha = float(alpha)
         self.scale = self.alpha / self.rank
+        self.enabled = True
         self.lora_A = nn.Parameter(torch.empty(self.rank, base.in_features, dtype=torch.float32))
         self.lora_B = nn.Parameter(torch.zeros(base.out_features, self.rank, dtype=torch.float32))
         nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
 
     def forward(self, x):
         out = self.base(x)
+        if not self.enabled:
+            return out
         delta = F.linear(F.linear(x, self.lora_A.to(x.dtype)), self.lora_B.to(x.dtype))
         return out + delta * self.scale
 
@@ -33,7 +37,6 @@ def inject_lora_36(model, rank=32, alpha=32.0, seed=861223):
     model.requires_grad_(False)
     for p in model.parameters():
         p.data = p.data.to(torch.bfloat16)
-    # Deterministic identical LoRA init across all 8 ranks
     cpu_state = torch.random.get_rng_state()
     torch.manual_seed(seed)
     try:
@@ -83,6 +86,7 @@ class GigaV2:
             seed=cfg["seed"],
         )
         self.model = model.to(self.device)
+        self._lora_modules = [m for m in self.model.modules() if isinstance(m, LoRALinear)]
 
         self.tok = api.build_tokenizer(self.tc)
         self.text = api.build_text_encoder(self.tc, self.dtype, self.device).eval().requires_grad_(False)
@@ -97,6 +101,20 @@ class GigaV2:
         side = cfg["size"] // scale
         self.shape = (1, self.vae.config.z_dim, 1, side, side)
         self.last_encode_seconds = 0.0
+
+    @contextlib.contextmanager
+    def base_mode(self):
+        """Temporarily bypass all LoRA adapters to query the exact frozen SFT Base velocity (zero extra VRAM)."""
+        prev_mode = self.model.training
+        self.model.eval()
+        for m in self._lora_modules:
+            m.enabled = False
+        try:
+            yield
+        finally:
+            for m in self._lora_modules:
+                m.enabled = True
+            self.model.train(prev_mode)
 
     @torch.no_grad()
     def encode(self, prompt):

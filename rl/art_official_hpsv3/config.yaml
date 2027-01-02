@@ -9,15 +9,15 @@ shift: 3.0
 size: 1024
 steps: 28
 collect_batch: 4
-s_min: 0.15
+s_min: 0.28
 s_max: 0.88
 stratified_timesteps: 8
 prompts_per_round: 16
 k_per_prompt: 12
 updates_per_rollout: 2
-end_updates: 120
+end_updates: 100
 eval_every: 10
-auto_stop_sigma_drop: 0.30
+auto_stop_sigma_drop: 0.3
 lora:
   alpha: 64.0
   rank: 32
@@ -26,10 +26,10 @@ lora:
   - out
   - ff0
   - ff2
-lr: 3.0e-4
+lr: 0.00015
 clip: 1.0
-gain: 1.0
-kl: 1.0e-5
+gain: 0.8
+kl: 1.0e-05
 reference_noise: 0.8
 reward_weights:
   pickscore: 1.0
@@ -40,4 +40,7 @@ swanlab:
   config_source: /home/jovyan/pfs/users/zhanqian.wu/code/model_exp/configs/stage_1_5b_qwen35_9b_tar_7hd_copy11.yaml
   enabled: true
   project: giga-exp-image
-  experiment_name: EMA48000-ART-Official-PickCLIP-HPSv3-K12-lr3e4
+  experiment_name: EMA48000-ART-CleanV2-PickCLIP-HPSv3-K12-klBase005-fft375-s28
+kl_base: 0.05
+band_limit: 0.375
+ema_decay: 0.9

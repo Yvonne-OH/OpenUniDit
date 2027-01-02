@@ -196,12 +196,13 @@ class JointGeminiJudge:
             t0 = time.time()
             body = {
                 "model": model,
-                "temperature": 0.0,
                 "messages": [
                     {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
                     {"role": "user", "content": content},
                 ],
             }
+            if "3.8" not in model:
+                body["temperature"] = 0.0
             try:
                 resp = requests.post(self.url, headers=headers, json=body, timeout=self.timeout, verify=False)
                 lat = round(time.time() - t0, 2)
